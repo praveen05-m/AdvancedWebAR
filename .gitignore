@@ -1,0 +1,70 @@
+# Environment & secrets
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+secrets/
+
+# Training checkpoints, ML weights, and datasets (never commit)
+*.pt
+*.pth
+*.ckpt
+*.safetensors
+*.onnx
+*.onnx.data
+*.bin
+*.h5
+*.hdf5
+*.pb
+*.tflite
+*.mlmodel
+*.engine
+*.trt
+checkpoints/
+weights/
+models/
+training/
+datasets/
+runs/
+wandb/
+mlruns/
+
+# User uploads, runtime artifacts, and temp files
+uploads/
+tmp/
+temp/
+cache/
+.cache/
+*.log
+logs/
+
+# Node / Frontend
+node_modules/
+dist/
+build/
+.vite/
+coverage/
+.turbo/
+npm-debug.log*
+yarn-debug.log*
+pnpm-debug.log*
+
+# Python / Asset pipeline
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# OS & Editors
+.DS_Store
+Thumbs.db
+desktop.ini
+.vscode/*
+!.vscode/extensions.json
+.idea/
+*.swp
+*.swo
