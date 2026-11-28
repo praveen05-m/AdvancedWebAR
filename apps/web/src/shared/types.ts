@@ -1,6 +1,9 @@
-export type ARMode = 'model-ar' | 'world-ar';
+export type ARMode = 'model-ar' | 'world-ar' | 'object-tracking';
 
 export type ModelPresetId = 'beacon' | 'pavilion' | 'calibration-rig';
+
+/** Built-in procedural preset ID or custom uploaded model ID (`custom-...`). */
+export type ModelAssetId = ModelPresetId | (string & {});
 
 export type Vec3Tuple = [number, number, number];
 
@@ -14,19 +17,36 @@ export interface ModelPreset {
   defaultScale: number;
 }
 
+export interface CustomModelAsset {
+  id: string;
+  name: string;
+  fileName: string;
+  fileSizeBytes: number;
+  format: 'glb' | 'gltf';
+  objectUrl: string;
+  createdAt: number;
+}
+
 export type PlacementSource =
-  | 'model-stage'
+  | 'model-stage-preview'
+  | 'webxr-model-ar'
+  | 'webxr-anchor'
   | 'webxr-hit-test'
-  | 'world-demo-fallback';
+  | 'world-demo-fallback'
+  | 'object-attached';
 
 export interface PlacedModelInstance {
   id: string;
-  presetId: ModelPresetId;
+  assetId: ModelAssetId;
+  customModelUrl?: string;
+  label?: string;
   position: Vec3Tuple;
   rotationY: number;
   quaternion?: QuatTuple;
   scale: number;
   source: PlacementSource;
+  anchorId?: string;
+  attachedTrackId?: string;
   createdAt: number;
 }
 
@@ -37,6 +57,13 @@ export type SupportStatus =
   | 'insecure-context';
 
 export type HitTestSupportStatus =
+  | 'checking'
+  | 'api-available-unverified'
+  | 'confirmed'
+  | 'unsupported'
+  | 'insecure-context';
+
+export type AnchorSupportStatus =
   | 'checking'
   | 'api-available-unverified'
   | 'confirmed'
@@ -60,6 +87,9 @@ export interface CapabilityReport {
   immersiveAr: SupportStatus;
   hitTestApiAvailable: boolean;
   hitTestStatus: HitTestSupportStatus;
+  anchorsApiAvailable: boolean;
+  anchorsStatus: AnchorSupportStatus;
+  domOverlayStatus: 'unknown' | 'confirmed' | 'unsupported';
   cameraPermission: CameraPermissionState;
   cameraDetail: string;
   isMobileDevice: boolean;
@@ -67,11 +97,16 @@ export interface CapabilityReport {
   checkedAt: string;
 }
 
-export type WorldARSessionState =
+export type WebXRSessionState =
   | 'idle'
   | 'requesting'
   | 'active-hit-test'
   | 'active-no-hit-test'
   | 'error';
+
+/** Kept as alias for backwards clarity in World AR module. */
+export type WorldARSessionState = WebXRSessionState;
+
+export type WebXRSessionPurpose = 'model-ar' | 'world-ar';
 
 export type ModelInteractionMode = 'place' | 'inspect';

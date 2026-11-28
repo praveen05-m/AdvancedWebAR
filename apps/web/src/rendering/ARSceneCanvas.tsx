@@ -4,18 +4,18 @@ import type * as THREE from 'three';
 
 export interface ARSceneCanvasProps {
   children: ReactNode;
-  isWebXRActive: boolean;
+  transparentBackground: boolean;
   onRendererReady: (gl: THREE.WebGLRenderer) => void;
 }
 
 /**
  * Shared R3F rendering surface decoupled from specific AR tracking modules.
- * Model AR, World AR (WebXR or fallback), and future Object Tracking layers
- * all render through this canvas without requiring rendering-layer rewrites.
+ * Model AR, World AR (WebXR or fallback), and Object Tracking 3D layers
+ * all render through this single WebGL2 canvas without rendering rewrites.
  */
 export function ARSceneCanvas({
   children,
-  isWebXRActive,
+  transparentBackground,
   onRendererReady,
 }: ARSceneCanvasProps) {
   return (
@@ -34,7 +34,7 @@ export function ARSceneCanvas({
           onRendererReady(gl);
         }}
       >
-        {!isWebXRActive && <color attach="background" args={['#0b1020']} />}
+        {!transparentBackground && <color attach="background" args={['#0b1020']} />}
         {children}
       </Canvas>
     </div>

@@ -1,4 +1,5 @@
 import type {
+  AnchorSupportStatus,
   CameraPermissionState,
   CapabilityReport,
   HitTestSupportStatus,
@@ -28,6 +29,14 @@ function hasHitTestPrototypeMethod(): boolean {
   return (
     typeof XRSession !== 'undefined' &&
     'requestHitTestSource' in XRSession.prototype
+  );
+}
+
+function hasAnchorsPrototypeMethod(): boolean {
+  return (
+    (typeof XRHitTestResult !== 'undefined' &&
+      'createAnchor' in XRHitTestResult.prototype) ||
+    typeof XRAnchor !== 'undefined'
   );
 }
 
@@ -87,13 +96,16 @@ export async function detectCapabilities(): Promise<CapabilityReport> {
   const hasWebGL2 = detectWebGL2();
   const hasNavigatorXR = 'xr' in navigator && Boolean(navigator.xr);
   const hitTestApiAvailable = hasHitTestPrototypeMethod();
+  const anchorsApiAvailable = hasAnchorsPrototypeMethod();
 
   let immersiveAr: SupportStatus = 'unsupported';
   let hitTestStatus: HitTestSupportStatus = 'unsupported';
+  let anchorsStatus: AnchorSupportStatus = 'unsupported';
 
   if (!isSecureContext) {
     immersiveAr = 'insecure-context';
     hitTestStatus = 'insecure-context';
+    anchorsStatus = 'insecure-context';
   } else if (hasNavigatorXR && navigator.xr) {
     try {
       const supported = await navigator.xr.isSessionSupported('immersive-ar');
@@ -102,12 +114,17 @@ export async function detectCapabilities(): Promise<CapabilityReport> {
         hitTestStatus = hitTestApiAvailable
           ? 'api-available-unverified'
           : 'unsupported';
+        anchorsStatus = anchorsApiAvailable
+          ? 'api-available-unverified'
+          : 'unsupported';
       } else {
         hitTestStatus = 'unsupported';
+        anchorsStatus = 'unsupported';
       }
     } catch {
       immersiveAr = 'unsupported';
       hitTestStatus = 'unsupported';
+      anchorsStatus = 'unsupported';
     }
   }
 
@@ -121,6 +138,9 @@ export async function detectCapabilities(): Promise<CapabilityReport> {
     immersiveAr,
     hitTestApiAvailable,
     hitTestStatus,
+    anchorsApiAvailable,
+    anchorsStatus,
+    domOverlayStatus: 'unknown',
     cameraPermission: cameraResult.state,
     cameraDetail: cameraResult.detail,
     isMobileDevice,

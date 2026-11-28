@@ -1,37 +1,63 @@
 import { MODEL_PRESETS } from '../../shared/models';
 import type {
+  CapabilityReport,
+  CustomModelAsset,
+  ModelAssetId,
   ModelInteractionMode,
-  ModelPresetId,
   PlacedModelInstance,
+  WebXRSessionState,
 } from '../../shared/types';
 
 export interface ModelARControlsProps {
-  activePresetId: ModelPresetId;
+  capabilities: CapabilityReport;
+  sessionState: WebXRSessionState;
+  hitDetected: boolean;
+  activeAssetId: ModelAssetId;
+  customModels: CustomModelAsset[];
   interactionMode: ModelInteractionMode;
   selectedModel: PlacedModelInstance | null;
   totalModels: number;
   autoSpin: boolean;
-  onSelectPreset: (presetId: ModelPresetId) => void;
+  onSelectAsset: (assetId: ModelAssetId) => void;
   onChangeInteractionMode: (mode: ModelInteractionMode) => void;
-  onUpdateSelected: (patch: Partial<Pick<PlacedModelInstance, 'rotationY' | 'scale'>>) => void;
+  onUpdateSelected: (
+    patch: Partial<Pick<PlacedModelInstance, 'rotationY' | 'scale'>>,
+  ) => void;
   onToggleAutoSpin: () => void;
   onDeleteSelected: () => void;
   onResetScene: () => void;
+  onStartCameraModelAR: () => void;
+  onExitCameraModelAR: () => void;
+  onPlaceAtReticle: () => void;
+  onOpenCustomAssets: () => void;
 }
 
 export function ModelARControls({
-  activePresetId,
+  capabilities,
+  sessionState,
+  hitDetected,
+  activeAssetId,
+  customModels,
   interactionMode,
   selectedModel,
   totalModels,
   autoSpin,
-  onSelectPreset,
+  onSelectAsset,
   onChangeInteractionMode,
   onUpdateSelected,
   onToggleAutoSpin,
   onDeleteSelected,
   onResetScene,
+  onStartCameraModelAR,
+  onExitCameraModelAR,
+  onPlaceAtReticle,
+  onOpenCustomAssets,
 }: ModelARControlsProps) {
+  const isWebXRActive =
+    sessionState === 'active-hit-test' || sessionState === 'active-no-hit-test';
+  const canStartWebXR =
+    capabilities.isSecureContext && capabilities.immersiveAr === 'supported';
+
   const rotationDeg = selectedModel
     ? Math.round(((selectedModel.rotationY * 180) / Math.PI + 360) % 360)
     : 0;
@@ -40,24 +66,38 @@ export function ModelARControls({
     <section className="control-dock" aria-label="Model AR Controls">
       <div className="dock-header">
         <div>
-          <span className="badge badge-info">MODEL AR — R3F STAGE</span>
+          {isWebXRActive ? (
+            <span className="badge badge-success">
+              REAL CAMERA MODEL AR (WEBXR)
+            </span>
+          ) : (
+            <span className="badge badge-warning">
+              3D MODEL PREVIEW STAGE (NON-AR — DESKTOP / FALLBACK)
+            </span>
+          )}
           <p className="dock-hint">
-            {interactionMode === 'place'
-              ? 'Tap the grid floor to place a model. Tap any model to select it.'
-              : 'Drag to orbit, pinch to zoom, and tap a model to transform it.'}
+            {isWebXRActive
+              ? hitDetected
+                ? 'Surface detected. Tap screen or "Place at Reticle" to place the selected 3D model in real camera AR.'
+                : 'Move your phone over a textured surface to detect placement height...'
+              : canStartWebXR
+                ? 'Previewing on a non-AR R3F stage. Tap "Place in Camera AR" to switch to real WebXR camera placement.'
+                : interactionMode === 'place'
+                  ? 'WebXR camera AR is unsupported on this browser. Testing 3D placement, scaling, rotation, and .GLB loading on a non-AR R3F preview stage.'
+                  : 'Drag to orbit, pinch to zoom, and tap any model on the non-AR preview stage to transform it.'}
           </p>
         </div>
         <span className="count-pill">{totalModels} placed</span>
       </div>
 
-      {/* Model preset pills */}
-      <div className="pill-row" role="group" aria-label="3D Model Presets">
+      {/* Built-in presets + custom uploaded GLB/GLTF models */}
+      <div className="pill-row" role="group" aria-label="3D Model Assets">
         {MODEL_PRESETS.map((preset) => (
           <button
             key={preset.id}
             type="button"
-            className={`pill-btn ${activePresetId === preset.id ? 'active' : ''}`}
-            onClick={() => onSelectPreset(preset.id)}
+            className={`pill-btn ${activeAssetId === preset.id ? 'active' : ''}`}
+            onClick={() => onSelectAsset(preset.id)}
           >
             <span
               className="color-dot"
@@ -66,34 +106,99 @@ export function ModelARControls({
             {preset.name}
           </button>
         ))}
+
+        {customModels.map((model) => (
+          <button
+            key={model.id}
+            type="button"
+            className={`pill-btn ${activeAssetId === model.id ? 'active' : ''}`}
+            onClick={() => onSelectAsset(model.id)}
+          >
+            <span className="color-dot" style={{ backgroundColor: '#f472b6' }} />
+            {model.name} (.{model.format})
+          </button>
+        ))}
       </div>
 
-      {/* Interaction toggle + scene actions */}
+      {/* Actions */}
       <div className="action-row">
-        <div className="segmented-mini" role="group" aria-label="Stage Interaction Mode">
-          <button
-            type="button"
-            className={interactionMode === 'place' ? 'active' : ''}
-            onClick={() => onChangeInteractionMode('place')}
-          >
-            Tap to Place
-          </button>
-          <button
-            type="button"
-            className={interactionMode === 'inspect' ? 'active' : ''}
-            onClick={() => onChangeInteractionMode('inspect')}
-          >
-            Inspect
-          </button>
-        </div>
+        {isWebXRActive ? (
+          <>
+            {sessionState === 'active-hit-test' && (
+              <button
+                type="button"
+                className="btn-primary"
+                disabled={!hitDetected}
+                onClick={onPlaceAtReticle}
+              >
+                {hitDetected ? 'Place at Reticle' : 'Scanning Surface...'}
+              </button>
+            )}
+            <button
+              type="button"
+              className="btn-danger-sm"
+              onClick={onExitCameraModelAR}
+            >
+              Exit Camera AR
+            </button>
+          </>
+        ) : (
+          <>
+            {canStartWebXR && (
+              <button
+                type="button"
+                className="btn-primary"
+                disabled={sessionState === 'requesting'}
+                onClick={onStartCameraModelAR}
+              >
+                {sessionState === 'requesting'
+                  ? 'Starting AR...'
+                  : 'Place in Camera AR (WebXR)'}
+              </button>
+            )}
 
-        <button type="button" className="btn-ghost" onClick={onToggleAutoSpin}>
-          {autoSpin ? 'Stop Spin' : 'Auto-Spin'}
-        </button>
+            <div
+              className="segmented-mini"
+              role="group"
+              aria-label="Stage Interaction Mode"
+            >
+              <button
+                type="button"
+                className={interactionMode === 'place' ? 'active' : ''}
+                onClick={() => onChangeInteractionMode('place')}
+              >
+                Tap to Place
+              </button>
+              <button
+                type="button"
+                className={interactionMode === 'inspect' ? 'active' : ''}
+                onClick={() => onChangeInteractionMode('inspect')}
+              >
+                Inspect
+              </button>
+            </div>
 
-        <button type="button" className="btn-ghost" onClick={onResetScene}>
-          Reset
-        </button>
+            <button
+              type="button"
+              className="btn-ghost"
+              onClick={onOpenCustomAssets}
+            >
+              Upload .GLB
+            </button>
+
+            <button
+              type="button"
+              className="btn-ghost"
+              onClick={onToggleAutoSpin}
+            >
+              {autoSpin ? 'Stop Spin' : 'Auto-Spin'}
+            </button>
+
+            <button type="button" className="btn-ghost" onClick={onResetScene}>
+              Reset
+            </button>
+          </>
+        )}
       </div>
 
       {/* Transform controls for selected model */}
@@ -106,8 +211,8 @@ export function ModelARControls({
             <input
               id="model-scale"
               type="range"
-              min={0.4}
-              max={2.0}
+              min={0.3}
+              max={2.4}
               step={0.05}
               value={selectedModel.scale}
               onChange={(e) =>
@@ -140,7 +245,7 @@ export function ModelARControls({
             className="btn-danger-sm"
             onClick={onDeleteSelected}
           >
-            Remove Selected
+            Remove
           </button>
         </div>
       )}

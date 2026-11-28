@@ -6,6 +6,7 @@ import type { QuatTuple, Vec3Tuple } from '../../shared/types';
 export interface HitPoseSnapshot {
   position: Vec3Tuple;
   quaternion: QuatTuple;
+  hitResult: XRHitTestResult;
 }
 
 export interface WorldARReticleProps {
@@ -22,6 +23,7 @@ const tempScale = new THREE.Vector3();
 /**
  * Real WebXR hit-test reticle.
  * Only becomes visible when xrFrame.getHitTestResults returns a live surface hit.
+ * Captures the live XRHitTestResult so callers can create persistent XRAnchors.
  */
 export function WorldARReticle({
   hitTestSource,
@@ -57,7 +59,8 @@ export function WorldARReticle({
 
     const hitTestResults = xrFrame.getHitTestResults(hitTestSource);
     if (hitTestResults.length > 0) {
-      const hitPose = hitTestResults[0].getPose(referenceSpace);
+      const hitResult = hitTestResults[0];
+      const hitPose = hitResult.getPose(referenceSpace);
       if (hitPose) {
         tempMatrix.fromArray(hitPose.transform.matrix);
         tempMatrix.decompose(tempPosition, tempQuaternion, tempScale);
@@ -74,6 +77,7 @@ export function WorldARReticle({
             tempQuaternion.z,
             tempQuaternion.w,
           ],
+          hitResult,
         };
 
         if (!lastDetectedRef.current) {

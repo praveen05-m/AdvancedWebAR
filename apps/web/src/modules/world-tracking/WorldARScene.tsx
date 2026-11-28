@@ -1,35 +1,101 @@
-import { useState, type MutableRefObject } from 'react';
+import { useRef, useState, type MutableRefObject } from 'react';
 import { Grid, OrbitControls } from '@react-three/drei';
-import type { ThreeEvent } from '@react-three/fiber';
-import { ProceduralModel } from '../../rendering/ProceduralModel';
+import { useFrame, useThree, type ThreeEvent } from '@react-three/fiber';
+import * as THREE from 'three';
+import { ModelRenderer } from '../../rendering/ModelRenderer';
 import { SceneLighting } from '../../rendering/SceneLighting';
 import type { PlacedModelInstance, Vec3Tuple } from '../../shared/types';
-import {
-  WorldARReticle,
-  type HitPoseSnapshot,
-} from './WorldARReticle';
+import { WorldARReticle, type HitPoseSnapshot } from './WorldARReticle';
 
 export interface WorldARSceneProps {
   isWebXRActive: boolean;
   hitTestSource: XRHitTestSource | null;
+  anchorsMapRef: MutableRefObject<Map<string, XRAnchor>>;
   latestHitPoseRef: MutableRefObject<HitPoseSnapshot | null>;
   xrAnchors: PlacedModelInstance[];
+  selectedAnchorId: string | null;
   fallbackModels: PlacedModelInstance[];
+  onSelectAnchor: (id: string | null) => void;
   onFallbackPlaceAtPoint: (point: Vec3Tuple) => void;
   onHitDetectedChange: (detected: boolean) => void;
 }
 
+const anchorMatrix = new THREE.Matrix4();
+const anchorPos = new THREE.Vector3();
+const anchorQuat = new THREE.Quaternion();
+const anchorScale = new THREE.Vector3();
+
+interface AnchoredModelNodeProps {
+  item: PlacedModelInstance;
+  anchorsMapRef: MutableRefObject<Map<string, XRAnchor>>;
+  selected: boolean;
+  onSelect: () => void;
+}
+
+/**
+ * Renders a WebXR-placed model and updates its group transform directly
+ * from XRAnchor.anchorSpace each XRFrame when persistent anchors are active.
+ */
+function AnchoredModelNode({
+  item,
+  anchorsMapRef,
+  selected,
+  onSelect,
+}: AnchoredModelNodeProps) {
+  const groupRef = useRef<THREE.Group>(null);
+  const { gl } = useThree();
+
+  useFrame((_, __, xrFrame) => {
+    if (!xrFrame || !item.anchorId || !groupRef.current) {
+      return;
+    }
+    const xrAnchor = anchorsMapRef.current.get(item.anchorId);
+    const referenceSpace = gl.xr.getReferenceSpace();
+    if (!xrAnchor || !referenceSpace) {
+      return;
+    }
+    const pose = xrFrame.getPose(xrAnchor.anchorSpace, referenceSpace);
+    if (pose) {
+      anchorMatrix.fromArray(pose.transform.matrix);
+      anchorMatrix.decompose(anchorPos, anchorQuat, anchorScale);
+      groupRef.current.position.copy(anchorPos);
+      groupRef.current.quaternion.copy(anchorQuat);
+    }
+  });
+
+  return (
+    <group
+      ref={groupRef}
+      position={item.position}
+      quaternion={item.quaternion}
+    >
+      <ModelRenderer
+        assetId={item.assetId}
+        customModelUrl={item.customModelUrl}
+        position={[0, 0, 0]}
+        rotationY={item.rotationY}
+        scale={item.scale}
+        selected={selected}
+        onSelect={onSelect}
+      />
+    </group>
+  );
+}
+
 /**
  * World AR Scene strictly separates:
- * 1. Real WebXR immersive-ar rendering (transparent camera passthrough + real hit-test reticle + real world anchors)
+ * 1. Real WebXR immersive-ar rendering (transparent camera passthrough + real hit-test reticle + persistent XRAnchors)
  * 2. Clearly labeled Non-WebXR Demo Fallback (virtual grid plane for browsers/devices without WebXR support)
  */
 export function WorldARScene({
   isWebXRActive,
   hitTestSource,
+  anchorsMapRef,
   latestHitPoseRef,
   xrAnchors,
+  selectedAnchorId,
   fallbackModels,
+  onSelectAnchor,
   onFallbackPlaceAtPoint,
   onHitDetectedChange,
 }: WorldARSceneProps) {
@@ -45,12 +111,12 @@ export function WorldARScene({
           onHitDetectedChange={onHitDetectedChange}
         />
         {xrAnchors.map((anchor) => (
-          <ProceduralModel
+          <AnchoredModelNode
             key={anchor.id}
-            presetId={anchor.presetId}
-            position={anchor.position}
-            quaternion={anchor.quaternion}
-            scale={anchor.scale}
+            item={anchor}
+            anchorsMapRef={anchorsMapRef}
+            selected={anchor.id === selectedAnchorId}
+            onSelect={() => onSelectAnchor(anchor.id)}
           />
         ))}
       </>
@@ -124,9 +190,10 @@ export function WorldARScene({
       )}
 
       {fallbackModels.map((item) => (
-        <ProceduralModel
+        <ModelRenderer
           key={item.id}
-          presetId={item.presetId}
+          assetId={item.assetId}
+          customModelUrl={item.customModelUrl}
           position={item.position}
           rotationY={item.rotationY}
           scale={item.scale}

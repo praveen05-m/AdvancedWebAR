@@ -1,32 +1,79 @@
-import { useState } from 'react';
+import { useState, type MutableRefObject } from 'react';
 import { Grid, OrbitControls } from '@react-three/drei';
 import type { ThreeEvent } from '@react-three/fiber';
-import { ProceduralModel } from '../../rendering/ProceduralModel';
+import { ModelRenderer } from '../../rendering/ModelRenderer';
 import { SceneLighting } from '../../rendering/SceneLighting';
 import type {
   ModelInteractionMode,
   PlacedModelInstance,
   Vec3Tuple,
 } from '../../shared/types';
+import { WorldARReticle, type HitPoseSnapshot } from '../world-tracking/WorldARReticle';
 
 export interface ModelARSceneProps {
+  isWebXRActive: boolean;
+  hitTestSource: XRHitTestSource | null;
+  latestHitPoseRef: MutableRefObject<HitPoseSnapshot | null>;
   models: PlacedModelInstance[];
   selectedModelId: string | null;
   interactionMode: ModelInteractionMode;
   autoSpin: boolean;
   onSelectModel: (id: string | null) => void;
   onPlaceAtPoint: (point: Vec3Tuple) => void;
+  onHitDetectedChange?: (detected: boolean) => void;
 }
 
+/**
+ * Model AR Scene:
+ * - When WebXR immersive-ar is active: renders placed 3D models over the real camera feed
+ *   with live hit-test reticle placement.
+ * - When WebXR is inactive/unsupported: renders a clearly labeled Non-AR 3D Preview Stage
+ *   with OrbitControls for inspecting, placing, scaling, and rotating 3D models.
+ */
 export function ModelARScene({
+  isWebXRActive,
+  hitTestSource,
+  latestHitPoseRef,
   models,
   selectedModelId,
   interactionMode,
   autoSpin,
   onSelectModel,
   onPlaceAtPoint,
+  onHitDetectedChange,
 }: ModelARSceneProps) {
   const [hoverPoint, setHoverPoint] = useState<Vec3Tuple | null>(null);
+
+  if (isWebXRActive) {
+    return (
+      <>
+        <SceneLighting enableShadows={false} />
+        <WorldARReticle
+          hitTestSource={hitTestSource}
+          latestHitPoseRef={latestHitPoseRef}
+          onHitDetectedChange={onHitDetectedChange}
+        />
+        {models.map((item) => (
+          <group
+            key={item.id}
+            position={item.position}
+            quaternion={item.quaternion}
+          >
+            <ModelRenderer
+              assetId={item.assetId}
+              customModelUrl={item.customModelUrl}
+              position={[0, 0, 0]}
+              rotationY={item.rotationY}
+              scale={item.scale}
+              selected={item.id === selectedModelId}
+              autoSpin={autoSpin && item.id === selectedModelId}
+              onSelect={() => onSelectModel(item.id)}
+            />
+          </group>
+        ))}
+      </>
+    );
+  }
 
   const handleStageClick = (event: ThreeEvent<MouseEvent>) => {
     event.stopPropagation();
@@ -35,7 +82,11 @@ export function ModelARScene({
     const clampedZ = Math.max(-3.5, Math.min(3.5, z));
 
     if (interactionMode === 'place') {
-      onPlaceAtPoint([Number(clampedX.toFixed(3)), 0, Number(clampedZ.toFixed(3))]);
+      onPlaceAtPoint([
+        Number(clampedX.toFixed(3)),
+        0,
+        Number(clampedZ.toFixed(3)),
+      ]);
     } else {
       onSelectModel(null);
     }
@@ -69,7 +120,7 @@ export function ModelARScene({
         target={[0, 0.22, 0]}
       />
 
-      {/* Interactive Model AR placement floor */}
+      {/* Non-AR 3D Preview Stage floor */}
       <mesh
         rotation={[-Math.PI / 2, 0, 0]}
         position={[0, -0.002, 0]}
@@ -95,7 +146,6 @@ export function ModelARScene({
         fadeStrength={1.4}
       />
 
-      {/* Placement preview cursor in Place mode */}
       {interactionMode === 'place' && hoverPoint && (
         <mesh position={hoverPoint} rotation={[-Math.PI / 2, 0, 0]}>
           <ringGeometry args={[0.14, 0.18, 28]} />
@@ -103,11 +153,11 @@ export function ModelARScene({
         </mesh>
       )}
 
-      {/* Placed 3D models */}
       {models.map((item) => (
-        <ProceduralModel
+        <ModelRenderer
           key={item.id}
-          presetId={item.presetId}
+          assetId={item.assetId}
+          customModelUrl={item.customModelUrl}
           position={item.position}
           rotationY={item.rotationY}
           scale={item.scale}

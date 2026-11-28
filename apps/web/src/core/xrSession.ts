@@ -1,29 +1,55 @@
 import type * as THREE from 'three';
-import type { HitTestSupportStatus, WorldARSessionState } from '../shared/types';
+import type {
+  AnchorSupportStatus,
+  HitTestSupportStatus,
+  WebXRSessionPurpose,
+  WebXRSessionState,
+} from '../shared/types';
 
 export interface ActiveWorldXRHandle {
+  purpose: WebXRSessionPurpose;
   session: XRSession;
   hitTestSource: XRHitTestSource | null;
+  anchorsSupported: boolean;
+  domOverlaySupported: boolean;
+  anchors: Map<string, XRAnchor>;
+  createPersistentAnchor: (
+    anchorId: string,
+    hitResult?: XRHitTestResult,
+  ) => Promise<XRAnchor | null>;
+  deleteAnchor: (anchorId: string) => void;
+  clearAnchors: () => void;
   end: () => Promise<void>;
 }
 
 export interface StartWorldXROptions {
+  purpose: WebXRSessionPurpose;
   gl: THREE.WebGLRenderer;
   overlayRoot: HTMLElement | null;
-  onSessionStateChange: (state: WorldARSessionState, message?: string) => void;
+  onSessionStateChange: (state: WebXRSessionState, message?: string) => void;
   onHitTestStatusChange: (status: HitTestSupportStatus) => void;
+  onAnchorStatusChange?: (status: AnchorSupportStatus) => void;
+  onDomOverlayStatusChange?: (status: 'confirmed' | 'unsupported') => void;
   onSelect: () => void;
   onEnded: () => void;
 }
+
+type XRSessionWithFeatures = XRSession & {
+  enabledFeatures?: string[];
+  domOverlayState?: { type?: string };
+};
 
 export async function startWorldXRSession(
   options: StartWorldXROptions,
 ): Promise<ActiveWorldXRHandle | null> {
   const {
+    purpose,
     gl,
     overlayRoot,
     onSessionStateChange,
     onHitTestStatusChange,
+    onAnchorStatusChange,
+    onDomOverlayStatusChange,
     onSelect,
     onEnded,
   } = options;
@@ -34,6 +60,7 @@ export async function startWorldXRSession(
       'WebXR requires a secure context (HTTPS or localhost).',
     );
     onHitTestStatusChange('insecure-context');
+    onAnchorStatusChange?.('insecure-context');
     return null;
   }
 
@@ -43,6 +70,7 @@ export async function startWorldXRSession(
       'WebXR (navigator.xr) is not available in this browser.',
     );
     onHitTestStatusChange('unsupported');
+    onAnchorStatusChange?.('unsupported');
     return null;
   }
 
@@ -61,10 +89,11 @@ export async function startWorldXRSession(
       'WebXR immersive-ar is not supported on this browser/device.',
     );
     onHitTestStatusChange('unsupported');
+    onAnchorStatusChange?.('unsupported');
     return null;
   }
 
-  const optionalFeatures: string[] = ['hit-test'];
+  const optionalFeatures: string[] = ['hit-test', 'anchors'];
   if (overlayRoot) {
     optionalFeatures.push('dom-overlay');
   }
@@ -94,6 +123,13 @@ export async function startWorldXRSession(
 
   await gl.xr.setSession(session);
 
+  const extendedSession = session as XRSessionWithFeatures;
+  const enabledFeatures = extendedSession.enabledFeatures ?? [];
+  const domOverlaySupported = Boolean(
+    extendedSession.domOverlayState || enabledFeatures.includes('dom-overlay'),
+  );
+  onDomOverlayStatusChange?.(domOverlaySupported ? 'confirmed' : 'unsupported');
+
   let hitTestSource: XRHitTestSource | null = null;
   try {
     if (typeof session.requestHitTestSource === 'function') {
@@ -105,11 +141,20 @@ export async function startWorldXRSession(
     hitTestSource = null;
   }
 
+  const anchorsSupported = Boolean(
+    enabledFeatures.includes('anchors') ||
+      (typeof XRHitTestResult !== 'undefined' &&
+        'createAnchor' in XRHitTestResult.prototype),
+  );
+  onAnchorStatusChange?.(anchorsSupported ? 'confirmed' : 'unsupported');
+
   if (hitTestSource) {
     onHitTestStatusChange('confirmed');
     onSessionStateChange(
       'active-hit-test',
-      'WebXR immersive-ar + hit-test active. Aim at a flat surface and tap to place.',
+      anchorsSupported
+        ? 'WebXR immersive-ar + hit-test + persistent anchors active.'
+        : 'WebXR immersive-ar + hit-test active (static world poses; XRAnchor unsupported).',
     );
   } else {
     onHitTestStatusChange('unsupported');
@@ -119,12 +164,55 @@ export async function startWorldXRSession(
     );
   }
 
+  const anchors = new Map<string, XRAnchor>();
+
+  const deleteAnchor = (anchorId: string) => {
+    const existing = anchors.get(anchorId);
+    if (existing) {
+      try {
+        existing.delete();
+      } catch {
+        // Ignore deletion errors if session already ended.
+      }
+      anchors.delete(anchorId);
+    }
+  };
+
+  const clearAnchors = () => {
+    for (const anchorId of Array.from(anchors.keys())) {
+      deleteAnchor(anchorId);
+    }
+  };
+
+  const createPersistentAnchor = async (
+    anchorId: string,
+    hitResult?: XRHitTestResult,
+  ): Promise<XRAnchor | null> => {
+    if (!hitResult || typeof hitResult.createAnchor !== 'function') {
+      return null;
+    }
+    try {
+      const anchor = await hitResult.createAnchor();
+      if (anchor) {
+        anchors.set(anchorId, anchor);
+        onAnchorStatusChange?.('confirmed');
+        return anchor;
+      }
+      return null;
+    } catch {
+      onAnchorStatusChange?.('unsupported');
+      return null;
+    }
+  };
+
   let cleanedUp = false;
   const cleanup = () => {
     if (cleanedUp) {
       return;
     }
     cleanedUp = true;
+
+    clearAnchors();
 
     if (hitTestSource) {
       try {
@@ -154,8 +242,15 @@ export async function startWorldXRSession(
   session.addEventListener('end', handleEnd);
 
   return {
+    purpose,
     session,
     hitTestSource,
+    anchorsSupported,
+    domOverlaySupported,
+    anchors,
+    createPersistentAnchor,
+    deleteAnchor,
+    clearAnchors,
     end: async () => {
       try {
         await session.end();

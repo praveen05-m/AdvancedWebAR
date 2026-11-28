@@ -1,7 +1,9 @@
 import { MODEL_PRESETS } from '../../shared/models';
 import type {
   CapabilityReport,
-  ModelPresetId,
+  CustomModelAsset,
+  ModelAssetId,
+  PlacedModelInstance,
   WorldARSessionState,
 } from '../../shared/types';
 
@@ -10,15 +12,23 @@ export interface WorldARControlsProps {
   sessionState: WorldARSessionState;
   sessionMessage: string;
   hitDetected: boolean;
-  activePresetId: ModelPresetId;
+  activeAssetId: ModelAssetId;
+  customModels: CustomModelAsset[];
+  selectedAnchor: PlacedModelInstance | null;
   xrAnchorCount: number;
+  persistentAnchorCount: number;
   fallbackCount: number;
-  onSelectPreset: (presetId: ModelPresetId) => void;
+  onSelectAsset: (assetId: ModelAssetId) => void;
   onStartWebXR: () => void;
   onExitWebXR: () => void;
   onPlaceAtReticle: () => void;
+  onUpdateSelectedAnchor: (
+    patch: Partial<Pick<PlacedModelInstance, 'rotationY' | 'scale'>>,
+  ) => void;
+  onDeleteSelectedAnchor: () => void;
   onClearAnchors: () => void;
   onClearFallback: () => void;
+  onOpenCustomAssets: () => void;
 }
 
 export function WorldARControls({
@@ -26,20 +36,30 @@ export function WorldARControls({
   sessionState,
   sessionMessage,
   hitDetected,
-  activePresetId,
+  activeAssetId,
+  customModels,
+  selectedAnchor,
   xrAnchorCount,
+  persistentAnchorCount,
   fallbackCount,
-  onSelectPreset,
+  onSelectAsset,
   onStartWebXR,
   onExitWebXR,
   onPlaceAtReticle,
+  onUpdateSelectedAnchor,
+  onDeleteSelectedAnchor,
   onClearAnchors,
   onClearFallback,
+  onOpenCustomAssets,
 }: WorldARControlsProps) {
   const isWebXRActive =
     sessionState === 'active-hit-test' || sessionState === 'active-no-hit-test';
   const canStartWebXR =
     capabilities.isSecureContext && capabilities.immersiveAr === 'supported';
+
+  const anchorRotationDeg = selectedAnchor
+    ? Math.round(((selectedAnchor.rotationY * 180) / Math.PI + 360) % 360)
+    : 0;
 
   return (
     <section className="control-dock" aria-label="World AR Controls">
@@ -48,32 +68,51 @@ export function WorldARControls({
           <div className="dock-header">
             <div>
               <span className="badge badge-success">
-                REAL WEBXR — {sessionState === 'active-hit-test' ? 'HIT-TEST LIVE' : 'NO HIT-TEST'}
+                REAL WEBXR —{' '}
+                {sessionState === 'active-hit-test'
+                  ? capabilities.anchorsStatus === 'confirmed'
+                    ? 'HIT-TEST + XRANCHOR LIVE'
+                    : 'HIT-TEST LIVE (STATIC POSE)'
+                  : 'NO HIT-TEST'}
               </span>
               <p className="dock-hint">
                 {sessionState === 'active-hit-test'
                   ? hitDetected
-                    ? 'Surface detected! Tap the screen or press "Place at Reticle".'
+                    ? 'Surface locked! Tap screen or press "Place at Reticle" to anchor a model.'
                     : 'Move your phone slowly over a textured flat surface to detect a plane...'
                   : 'WebXR immersive-ar is active, but this device/session does not expose hit-test.'}
               </p>
             </div>
-            <span className="count-pill">{xrAnchorCount} anchors</span>
+            <span className="count-pill">
+              {xrAnchorCount} placed
+              {persistentAnchorCount > 0 ? ` (${persistentAnchorCount} XRAnchor)` : ''}
+            </span>
           </div>
 
-          <div className="pill-row" role="group" aria-label="Anchor Model Preset">
+          <div className="pill-row" role="group" aria-label="Anchor Model Asset">
             {MODEL_PRESETS.map((preset) => (
               <button
                 key={preset.id}
                 type="button"
-                className={`pill-btn ${activePresetId === preset.id ? 'active' : ''}`}
-                onClick={() => onSelectPreset(preset.id)}
+                className={`pill-btn ${activeAssetId === preset.id ? 'active' : ''}`}
+                onClick={() => onSelectAsset(preset.id)}
               >
                 <span
                   className="color-dot"
                   style={{ backgroundColor: preset.accentColor }}
                 />
                 {preset.name}
+              </button>
+            ))}
+            {customModels.map((model) => (
+              <button
+                key={model.id}
+                type="button"
+                className={`pill-btn ${activeAssetId === model.id ? 'active' : ''}`}
+                onClick={() => onSelectAsset(model.id)}
+              >
+                <span className="color-dot" style={{ backgroundColor: '#f472b6' }} />
+                {model.name} (.{model.format})
               </button>
             ))}
           </div>
@@ -90,12 +129,60 @@ export function WorldARControls({
               </button>
             )}
             <button type="button" className="btn-ghost" onClick={onClearAnchors}>
-              Clear Anchors
+              Clear All
             </button>
             <button type="button" className="btn-danger-sm" onClick={onExitWebXR}>
               Exit WebXR AR
             </button>
           </div>
+
+          {selectedAnchor && (
+            <div className="inspector-box">
+              <div className="slider-group">
+                <label htmlFor="anchor-scale">
+                  Scale <strong>{selectedAnchor.scale.toFixed(2)}x</strong>
+                </label>
+                <input
+                  id="anchor-scale"
+                  type="range"
+                  min={0.3}
+                  max={2.2}
+                  step={0.05}
+                  value={selectedAnchor.scale}
+                  onChange={(e) =>
+                    onUpdateSelectedAnchor({ scale: Number(e.target.value) })
+                  }
+                />
+              </div>
+
+              <div className="slider-group">
+                <label htmlFor="anchor-rotation">
+                  Rotate Y <strong>{anchorRotationDeg}°</strong>
+                </label>
+                <input
+                  id="anchor-rotation"
+                  type="range"
+                  min={0}
+                  max={360}
+                  step={5}
+                  value={anchorRotationDeg}
+                  onChange={(e) =>
+                    onUpdateSelectedAnchor({
+                      rotationY: (Number(e.target.value) * Math.PI) / 180,
+                    })
+                  }
+                />
+              </div>
+
+              <button
+                type="button"
+                className="btn-danger-sm"
+                onClick={onDeleteSelectedAnchor}
+              >
+                Remove
+              </button>
+            </div>
+          )}
         </>
       ) : (
         <>
@@ -110,9 +197,9 @@ export function WorldARControls({
               )}
               <p className="dock-hint">
                 {canStartWebXR
-                  ? 'This device reports WebXR immersive-ar support. Start a real WebXR session to probe live hit-test surface detection.'
+                  ? 'This device reports WebXR immersive-ar support. Start a real WebXR session to probe live hit-test surface detection and persistent XRAnchors.'
                   : capabilities.immersiveAr === 'insecure-context'
-                    ? 'Opened over plain HTTP on LAN. Mobile browsers disable WebXR & camera unless served over HTTPS (use npm run dev:https) or localhost. Showing a virtual ground-plane demo below.'
+                    ? 'Opened over plain HTTP on LAN. Mobile browsers disable WebXR & camera unless served over HTTPS (use npm run dev:https or Cloudflare Quick Tunnel). Showing a virtual ground-plane demo below.'
                     : 'This browser/device does not support WebXR immersive-ar (e.g., desktop browsers or iOS Safari). Showing a clearly labeled virtual ground-plane demo — not real World AR.'}
               </p>
             </div>
@@ -125,19 +212,30 @@ export function WorldARControls({
             </div>
           )}
 
-          <div className="pill-row" role="group" aria-label="Placement Model Preset">
+          <div className="pill-row" role="group" aria-label="Placement Model Asset">
             {MODEL_PRESETS.map((preset) => (
               <button
                 key={preset.id}
                 type="button"
-                className={`pill-btn ${activePresetId === preset.id ? 'active' : ''}`}
-                onClick={() => onSelectPreset(preset.id)}
+                className={`pill-btn ${activeAssetId === preset.id ? 'active' : ''}`}
+                onClick={() => onSelectAsset(preset.id)}
               >
                 <span
                   className="color-dot"
                   style={{ backgroundColor: preset.accentColor }}
                 />
                 {preset.name}
+              </button>
+            ))}
+            {customModels.map((model) => (
+              <button
+                key={model.id}
+                type="button"
+                className={`pill-btn ${activeAssetId === model.id ? 'active' : ''}`}
+                onClick={() => onSelectAsset(model.id)}
+              >
+                <span className="color-dot" style={{ backgroundColor: '#f472b6' }} />
+                {model.name} (.{model.format})
               </button>
             ))}
           </div>
@@ -159,6 +257,14 @@ export function WorldARControls({
                 WebXR World AR Unavailable
               </button>
             )}
+
+            <button
+              type="button"
+              className="btn-ghost"
+              onClick={onOpenCustomAssets}
+            >
+              Upload .GLB
+            </button>
 
             <button type="button" className="btn-ghost" onClick={onClearFallback}>
               Clear Demo Floor
