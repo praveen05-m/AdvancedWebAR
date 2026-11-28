@@ -26,7 +26,7 @@ export function ModeSelector({
         <button
           type="button"
           className={`mode-btn ${mode === 'model-ar' ? 'active' : ''}`}
-          disabled={isWebXRActive}
+          disabled={isWebXRActive && mode !== 'model-ar'}
           onClick={() => onChangeMode('model-ar')}
         >
           Model AR
@@ -34,9 +34,18 @@ export function ModeSelector({
         <button
           type="button"
           className={`mode-btn ${mode === 'world-ar' ? 'active' : ''}`}
+          disabled={isWebXRActive && mode !== 'world-ar'}
           onClick={() => onChangeMode('world-ar')}
         >
           World AR
+        </button>
+        <button
+          type="button"
+          className={`mode-btn ${mode === 'object-tracking' ? 'active' : ''}`}
+          disabled={isWebXRActive}
+          onClick={() => onChangeMode('object-tracking')}
+        >
+          Object Tracking
         </button>
       </nav>
 

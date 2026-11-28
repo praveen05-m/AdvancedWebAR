@@ -1,16 +1,19 @@
 import type {
   ARMode,
+  AnchorSupportStatus,
   CapabilityReport,
   HitTestSupportStatus,
   SupportStatus,
-  WorldARSessionState,
+  WebXRSessionState,
 } from '../shared/types';
+import type { ObjectTrackingTelemetry } from '../modules/object-tracking';
 
 export interface CapabilityDebugPanelProps {
   isOpen: boolean;
   mode: ARMode;
-  worldSessionState: WorldARSessionState;
+  xrSessionState: WebXRSessionState;
   capabilities: CapabilityReport;
+  trackingTelemetry: ObjectTrackingTelemetry;
   isCheckingCamera: boolean;
   onRecheck: () => void;
   onTestCamera: () => void;
@@ -29,10 +32,9 @@ function formatSupport(status: SupportStatus): { label: string; tone: string } {
   }
 }
 
-function formatHitTest(status: HitTestSupportStatus): {
-  label: string;
-  tone: string;
-} {
+function formatFeature(
+  status: HitTestSupportStatus | AnchorSupportStatus,
+): { label: string; tone: string } {
   switch (status) {
     case 'confirmed':
       return { label: 'Confirmed (Session)', tone: 'ok' };
@@ -67,8 +69,9 @@ function formatCameraTone(state: CapabilityReport['cameraPermission']): string {
 export function CapabilityDebugPanel({
   isOpen,
   mode,
-  worldSessionState,
+  xrSessionState,
   capabilities,
+  trackingTelemetry,
   isCheckingCamera,
   onRecheck,
   onTestCamera,
@@ -78,15 +81,30 @@ export function CapabilityDebugPanel({
   }
 
   const immersiveArInfo = formatSupport(capabilities.immersiveAr);
-  const hitTestInfo = formatHitTest(capabilities.hitTestStatus);
-  const modeLabel =
-    mode === 'model-ar'
-      ? 'Model AR (R3F Interactive Stage)'
-      : worldSessionState === 'active-hit-test'
+  const hitTestInfo = formatFeature(capabilities.hitTestStatus);
+  const anchorsInfo = formatFeature(capabilities.anchorsStatus);
+
+  const isXRActive =
+    xrSessionState === 'active-hit-test' ||
+    xrSessionState === 'active-no-hit-test';
+
+  let modeLabel: string;
+  if (mode === 'model-ar') {
+    modeLabel = isXRActive
+      ? 'Model AR (Real Camera WebXR)'
+      : 'Model AR (Non-AR 3D Preview Stage)';
+  } else if (mode === 'world-ar') {
+    modeLabel =
+      xrSessionState === 'active-hit-test'
         ? 'World AR (Real WebXR + Hit-Test)'
-        : worldSessionState === 'active-no-hit-test'
+        : xrSessionState === 'active-no-hit-test'
           ? 'World AR (Real WebXR, No Hit-Test)'
           : 'World AR (Non-WebXR Demo Fallback)';
+  } else {
+    modeLabel = trackingTelemetry.isRunning
+      ? 'Object Tracking (Live COCO-SSD 2D NN)'
+      : 'Object Tracking (Standby)';
+  }
 
   return (
     <aside
@@ -108,7 +126,9 @@ export function CapabilityDebugPanel({
         <div className="debug-row">
           <dt>Secure Context</dt>
           <dd className={capabilities.isSecureContext ? 'tone-ok' : 'tone-warn'}>
-            {capabilities.isSecureContext ? 'Yes (HTTPS / localhost)' : 'No (HTTP LAN)'}
+            {capabilities.isSecureContext
+              ? 'Yes (HTTPS / localhost)'
+              : 'No (HTTP LAN)'}
           </dd>
         </div>
 
@@ -139,11 +159,27 @@ export function CapabilityDebugPanel({
         </div>
 
         <div className="debug-row">
+          <dt>XRAnchor</dt>
+          <dd className={`tone-${anchorsInfo.tone}`}>{anchorsInfo.label}</dd>
+        </div>
+
+        <div className="debug-row">
           <dt>Camera Permission</dt>
           <dd className={`tone-${formatCameraTone(capabilities.cameraPermission)}`}>
             {capabilities.cameraPermission}
           </dd>
         </div>
+
+        {mode === 'object-tracking' && (
+          <div className="debug-row">
+            <dt>NN Inference</dt>
+            <dd className="tone-info">
+              {trackingTelemetry.isRunning
+                ? `${trackingTelemetry.runtimeBackend} · ${trackingTelemetry.inferenceMs}ms · ${trackingTelemetry.fps} FPS`
+                : 'Stopped'}
+            </dd>
+          </div>
+        )}
       </dl>
 
       <p className="debug-note">{capabilities.cameraDetail}</p>
