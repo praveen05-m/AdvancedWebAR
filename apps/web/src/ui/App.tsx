@@ -26,6 +26,7 @@ import {
 import {
   WorldARControls,
   WorldARScene,
+  type FramePlacementCallback,
   type HitPoseSnapshot,
 } from '../modules/world-tracking';
 import { ARSceneCanvas } from '../rendering/ARSceneCanvas';
@@ -91,7 +92,9 @@ function nextId(prefix: string): string {
 
 export function App() {
   const [mode, setMode] = useState<ARMode>('model-ar');
-  const [isDebugOpen, setIsDebugOpen] = useState(true);
+  const [isDebugOpen, setIsDebugOpen] = useState(() =>
+    typeof window !== 'undefined' ? window.innerWidth > 768 : true,
+  );
   const [isCustomDrawerOpen, setIsCustomDrawerOpen] = useState(false);
   const [capabilities, setCapabilities] =
     useState<CapabilityReport>(INITIAL_CAPABILITIES);
@@ -125,6 +128,9 @@ export function App() {
   const [xrSessionPurpose, setXrSessionPurpose] =
     useState<WebXRSessionPurpose | null>(null);
   const [xrSessionMessage, setXrSessionMessage] = useState('');
+  const [hitTestSource, setHitTestSource] = useState<XRHitTestSource | null>(
+    null,
+  );
   const [hitDetected, setHitDetected] = useState(false);
   const [xrAnchors, setXrAnchors] = useState<PlacedModelInstance[]>([]);
   const [selectedAnchorId, setSelectedAnchorId] = useState<string | null>(null);
@@ -136,6 +142,10 @@ export function App() {
   const [attachAssetId, setAttachAssetId] = useState<ModelAssetId>('beacon');
   const [trackedObjects, setTrackedObjects] = useState<TrackedObject[]>([]);
   const [selectedTrackId, setSelectedTrackId] = useState<string | null>(null);
+  const [videoDimensions, setVideoDimensions] = useState<{
+    width: number;
+    height: number;
+  } | null>(null);
   const [attachedModelsByTrack, setAttachedModelsByTrack] = useState<
     Record<string, ModelAssetId>
   >({});
@@ -149,9 +159,9 @@ export function App() {
   const glRef = useRef<THREE.WebGLRenderer | null>(null);
   const overlayRootRef = useRef<HTMLDivElement | null>(null);
   const xrHandleRef = useRef<ActiveWorldXRHandle | null>(null);
-  const hitTestSourceRef = useRef<XRHitTestSource | null>(null);
   const anchorsMapRef = useRef<Map<string, XRAnchor>>(new Map());
   const latestHitPoseRef = useRef<HitPoseSnapshot | null>(null);
+  const pendingPlacementRef = useRef<FramePlacementCallback | null>(null);
 
   const customModelsRef = useRef<CustomModelAsset[]>(customModels);
   const modelAssetRef = useRef<ModelAssetId>(modelAssetId);
@@ -166,6 +176,7 @@ export function App() {
     new WebARRocksObjectAdapter(),
   );
   const trackingActiveRef = useRef(false);
+  const detectionRunIdRef = useRef(0);
   const rafIdRef = useRef<number | null>(null);
 
   useEffect(() => {
@@ -212,6 +223,9 @@ export function App() {
   }, [customRegistrations]);
 
   const stopObjectDetection = useCallback(() => {
+    const hadActiveStream =
+      trackingActiveRef.current || Boolean(mediaStreamRef.current);
+    detectionRunIdRef.current += 1;
     trackingActiveRef.current = false;
     if (rafIdRef.current !== null) {
       cancelAnimationFrame(rafIdRef.current);
@@ -229,8 +243,16 @@ export function App() {
     trackerRef.current.reset();
     setTrackedObjects([]);
     setSelectedTrackId(null);
+    setVideoDimensions(null);
     setAttachedModelsByTrack({});
     setTrackingTelemetry(INITIAL_TELEMETRY);
+    if (hadActiveStream) {
+      setCapabilities((prev) => ({
+        ...prev,
+        cameraDetail: 'Camera stream stopped and released.',
+        checkedAt: new Date().toLocaleTimeString(),
+      }));
+    }
   }, []);
 
   useEffect(() => {
@@ -282,6 +304,28 @@ export function App() {
   }, []);
 
   const handleRemoveCustomModel = useCallback((assetId: string) => {
+    setStageModels((prev) => prev.filter((item) => item.assetId !== assetId));
+    setXrModelInstances((prev) =>
+      prev.filter((item) => item.assetId !== assetId),
+    );
+    setXrAnchors((prev) => {
+      prev
+        .filter((item) => item.assetId === assetId)
+        .forEach((item) => xrHandleRef.current?.deleteAnchor(item.id));
+      return prev.filter((item) => item.assetId !== assetId);
+    });
+    setFallbackModels((prev) =>
+      prev.filter((item) => item.assetId !== assetId),
+    );
+    setAttachedModelsByTrack((prev) => {
+      const next: Record<string, ModelAssetId> = {};
+      for (const [trackId, assignedId] of Object.entries(prev)) {
+        if (assignedId !== assetId) {
+          next[trackId] = assignedId;
+        }
+      }
+      return next;
+    });
     setCustomModels((prev) => {
       const target = prev.find((m) => m.id === assetId);
       if (target) revokeCustomModelAsset(target);
@@ -352,60 +396,80 @@ export function App() {
     setAutoSpin(false);
   }, []);
 
-  // Shared WebXR placement callback for both Model AR (camera WebXR) & World AR (persistent XRAnchors)
-  const handlePlaceAtReticle = useCallback(async () => {
-    const pose = latestHitPoseRef.current;
-    if (!pose) {
-      return;
-    }
+  // Shared WebXR placement callback executed synchronously inside active XRFrame
+  // so hitResult.createAnchor() / xrFrame.createAnchor() succeeds on ARCore.
+  const placeAtLiveXRFrame = useCallback(
+    async (
+      pose: HitPoseSnapshot,
+      xrFrame?: XRFrame,
+      referenceSpace?: XRReferenceSpace,
+    ) => {
+      const purpose = xrPurposeRef.current;
+      const handle = xrHandleRef.current;
 
-    const purpose = xrPurposeRef.current;
-    const handle = xrHandleRef.current;
+      if (purpose === 'model-ar') {
+        const assetId = modelAssetRef.current;
+        const placed: PlacedModelInstance = {
+          id: nextId('xr-model'),
+          assetId,
+          customModelUrl: resolveCustomModelUrl(assetId),
+          position: pose.position,
+          rotationY: 0,
+          quaternion: pose.quaternion,
+          scale: 0.85,
+          source: 'webxr-model-ar',
+          createdAt: Date.now(),
+        };
+        setXrModelInstances((prev) => [...prev, placed]);
+        setSelectedModelId(placed.id);
+        return;
+      }
 
-    if (purpose === 'model-ar') {
-      const assetId = modelAssetRef.current;
-      const placed: PlacedModelInstance = {
-        id: nextId('xr-model'),
+      // World AR: create genuine persistent XRAnchor inside the active XRFrame
+      const assetId = worldAssetRef.current;
+      const instanceId = nextId('xr-anchor');
+      const createdAnchor = handle
+        ? await handle.createPersistentAnchor(
+            instanceId,
+            pose.hitResult,
+            xrFrame,
+            referenceSpace,
+            pose.poseTransform,
+          )
+        : null;
+
+      if (handle) {
+        anchorsMapRef.current = handle.anchors;
+      }
+
+      const anchorInstance: PlacedModelInstance = {
+        id: instanceId,
         assetId,
         customModelUrl: resolveCustomModelUrl(assetId),
         position: pose.position,
         rotationY: 0,
         quaternion: pose.quaternion,
-        scale: 0.85,
-        source: 'webxr-model-ar',
+        scale: 0.75,
+        source: createdAnchor ? 'webxr-anchor' : 'webxr-hit-test',
+        anchorId: createdAnchor ? instanceId : undefined,
         createdAt: Date.now(),
       };
-      setXrModelInstances((prev) => [...prev, placed]);
-      setSelectedModelId(placed.id);
+      setXrAnchors((prev) => [...prev, anchorInstance]);
+      setSelectedAnchorId(anchorInstance.id);
+    },
+    [resolveCustomModelUrl],
+  );
+
+  const handlePlaceAtReticle = useCallback(() => {
+    if (!latestHitPoseRef.current) {
       return;
     }
-
-    // World AR: attempt genuine persistent XRAnchor creation if supported
-    const assetId = worldAssetRef.current;
-    const instanceId = nextId('xr-anchor');
-    const createdAnchor = handle
-      ? await handle.createPersistentAnchor(instanceId, pose.hitResult)
-      : null;
-
-    if (handle) {
-      anchorsMapRef.current = handle.anchors;
-    }
-
-    const anchorInstance: PlacedModelInstance = {
-      id: instanceId,
-      assetId,
-      customModelUrl: resolveCustomModelUrl(assetId),
-      position: pose.position,
-      rotationY: 0,
-      quaternion: pose.quaternion,
-      scale: 0.75,
-      source: createdAnchor ? 'webxr-anchor' : 'webxr-hit-test',
-      anchorId: createdAnchor ? instanceId : undefined,
-      createdAt: Date.now(),
+    // Queue onto the next active XRFrame inside WorldARReticle so anchor creation
+    // runs while the XRHitTestResult's frame is active.
+    pendingPlacementRef.current = (livePose, xrFrame, referenceSpace) => {
+      void placeAtLiveXRFrame(livePose, xrFrame, referenceSpace);
     };
-    setXrAnchors((prev) => [...prev, anchorInstance]);
-    setSelectedAnchorId(anchorInstance.id);
-  }, [resolveCustomModelUrl]);
+  }, [placeAtLiveXRFrame]);
 
   const handleStartWebXR = useCallback(
     async (purpose: WebXRSessionPurpose) => {
@@ -448,14 +512,21 @@ export function App() {
           }));
         },
         onSelect: () => {
-          void handlePlaceAtReticle();
+          handlePlaceAtReticle();
         },
         onEnded: () => {
           xrHandleRef.current = null;
-          hitTestSourceRef.current = null;
+          pendingPlacementRef.current = null;
+          setHitTestSource(null);
           anchorsMapRef.current = new Map();
           latestHitPoseRef.current = null;
           setHitDetected(false);
+          setXrAnchors([]);
+          setSelectedAnchorId(null);
+          setXrModelInstances([]);
+          setSelectedModelId((prev) =>
+            prev?.startsWith('xr-model-') ? null : prev,
+          );
           setXrSessionPurpose(null);
           xrPurposeRef.current = null;
         },
@@ -463,10 +534,11 @@ export function App() {
 
       if (handle) {
         xrHandleRef.current = handle;
-        hitTestSourceRef.current = handle.hitTestSource;
+        setHitTestSource(handle.hitTestSource);
         anchorsMapRef.current = handle.anchors;
         setIsDebugOpen(false);
       } else {
+        setHitTestSource(null);
         setXrSessionPurpose(null);
         xrPurposeRef.current = null;
       }
@@ -532,6 +604,7 @@ export function App() {
     }
 
     stopObjectDetection();
+    const runId = detectionRunIdRef.current;
     setTrackingTelemetry({
       ...INITIAL_TELEMETRY,
       isLoadingModel: true,
@@ -546,6 +619,11 @@ export function App() {
         },
         audio: false,
       });
+
+      if (runId !== detectionRunIdRef.current) {
+        stream.getTracks().forEach((track) => track.stop());
+        return;
+      }
       mediaStreamRef.current = stream;
 
       const video = videoRef.current;
@@ -554,8 +632,22 @@ export function App() {
         await video.play();
       }
 
+      if (runId !== detectionRunIdRef.current) {
+        stream.getTracks().forEach((track) => track.stop());
+        if (video) video.srcObject = null;
+        return;
+      }
+
       const detector = new CocoSsdDetector();
       const { runtimeBackend } = await detector.initialize();
+
+      if (runId !== detectionRunIdRef.current) {
+        detector.dispose();
+        stream.getTracks().forEach((track) => track.stop());
+        if (video) video.srcObject = null;
+        return;
+      }
+
       detectorRef.current = detector;
       trackerRef.current.reset();
       trackingActiveRef.current = true;
@@ -568,21 +660,42 @@ export function App() {
       }));
 
       let lastTickTime = performance.now();
+      let lastInferenceStart = 0;
+      const MIN_INFERENCE_INTERVAL_MS = 70; // ~14 FPS cap for smooth mobile thermals
 
       const runFrame = async () => {
-        if (!trackingActiveRef.current) return;
+        if (!trackingActiveRef.current || runId !== detectionRunIdRef.current) {
+          return;
+        }
         const activeVideo = videoRef.current;
         const activeDetector = detectorRef.current;
+        const now = performance.now();
 
         if (
           activeVideo &&
           activeDetector &&
           activeVideo.readyState >= 2 &&
-          activeVideo.videoWidth > 0
+          activeVideo.videoWidth > 0 &&
+          now - lastInferenceStart >= MIN_INFERENCE_INTERVAL_MS
         ) {
+          lastInferenceStart = now;
+          const vw = activeVideo.videoWidth;
+          const vh = activeVideo.videoHeight;
+          setVideoDimensions((prev) =>
+            prev && prev.width === vw && prev.height === vh
+              ? prev
+              : { width: vw, height: vh },
+          );
+
           const t0 = performance.now();
           try {
             const detections = await activeDetector.detect(activeVideo);
+            if (
+              !trackingActiveRef.current ||
+              runId !== detectionRunIdRef.current
+            ) {
+              return;
+            }
             const t1 = performance.now();
             const inferenceMs = Math.round(t1 - t0);
             const deltaMs = Math.max(1, t1 - lastTickTime);
@@ -601,7 +714,10 @@ export function App() {
                 ? trackerRef.current.update6DoFPoses(externalPoses, Date.now())
                 : stabilized;
 
-            if (trackingActiveRef.current) {
+            if (
+              trackingActiveRef.current &&
+              runId === detectionRunIdRef.current
+            ) {
               setTrackedObjects(merged);
               setTrackingTelemetry({
                 isRunning: true,
@@ -615,7 +731,10 @@ export function App() {
               });
             }
           } catch (err) {
-            if (trackingActiveRef.current) {
+            if (
+              trackingActiveRef.current &&
+              runId === detectionRunIdRef.current
+            ) {
               setTrackingTelemetry((prev) => ({
                 ...prev,
                 isLoadingModel: false,
@@ -628,7 +747,7 @@ export function App() {
           }
         }
 
-        if (trackingActiveRef.current) {
+        if (trackingActiveRef.current && runId === detectionRunIdRef.current) {
           rafIdRef.current = requestAnimationFrame(() => {
             void runFrame();
           });
@@ -699,8 +818,9 @@ export function App() {
         {mode === 'model-ar' && (
           <ModelARScene
             isWebXRActive={isWebXRActive && xrSessionPurpose === 'model-ar'}
-            hitTestSource={hitTestSourceRef.current}
+            hitTestSource={hitTestSource}
             latestHitPoseRef={latestHitPoseRef}
+            pendingPlacementRef={pendingPlacementRef}
             models={activeModelList}
             selectedModelId={selectedModelId}
             interactionMode={modelInteractionMode}
@@ -714,9 +834,10 @@ export function App() {
         {mode === 'world-ar' && (
           <WorldARScene
             isWebXRActive={isWebXRActive && xrSessionPurpose === 'world-ar'}
-            hitTestSource={hitTestSourceRef.current}
+            hitTestSource={hitTestSource}
             anchorsMapRef={anchorsMapRef}
             latestHitPoseRef={latestHitPoseRef}
+            pendingPlacementRef={pendingPlacementRef}
             xrAnchors={xrAnchors}
             selectedAnchorId={selectedAnchorId}
             fallbackModels={fallbackModels}
@@ -743,6 +864,7 @@ export function App() {
           selectedTrackId={selectedTrackId}
           attachedModelsByTrack={attachedModelsByTrack}
           customRegistrations={customRegistrations}
+          videoDimensions={videoDimensions}
           onSelectTrack={setSelectedTrackId}
           onAttachModelToTrack={(trackId) =>
             setAttachedModelsByTrack((prev) => ({
@@ -787,6 +909,9 @@ export function App() {
             sessionState={
               xrSessionPurpose === 'model-ar' ? xrSessionState : 'idle'
             }
+            sessionMessage={
+              xrSessionPurpose === 'model-ar' ? xrSessionMessage : ''
+            }
             hitDetected={hitDetected}
             activeAssetId={modelAssetId}
             customModels={customModels}
@@ -802,7 +927,7 @@ export function App() {
             onResetScene={handleResetModelStage}
             onStartCameraModelAR={() => void handleStartWebXR('model-ar')}
             onExitCameraModelAR={() => void handleExitWebXR()}
-            onPlaceAtReticle={() => void handlePlaceAtReticle()}
+            onPlaceAtReticle={handlePlaceAtReticle}
             onOpenCustomAssets={() => setIsCustomDrawerOpen(true)}
           />
         )}
@@ -824,7 +949,7 @@ export function App() {
             onSelectAsset={setWorldAssetId}
             onStartWebXR={() => void handleStartWebXR('world-ar')}
             onExitWebXR={() => void handleExitWebXR()}
-            onPlaceAtReticle={() => void handlePlaceAtReticle()}
+            onPlaceAtReticle={handlePlaceAtReticle}
             onUpdateSelectedAnchor={handleUpdateSelectedAnchor}
             onDeleteSelectedAnchor={handleDeleteSelectedAnchor}
             onClearAnchors={handleClearAnchors}

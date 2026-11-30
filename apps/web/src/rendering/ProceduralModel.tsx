@@ -195,14 +195,15 @@ export function ProceduralModel({
     <group
       position={position}
       quaternion={quaternion}
-      rotation={quaternion ? undefined : [0, rotationY, 0]}
       scale={scale}
       onClick={handleClick}
     >
-      <group ref={spinGroupRef}>
-        {presetId === 'beacon' && <BeaconMesh />}
-        {presetId === 'pavilion' && <PavilionMesh />}
-        {presetId === 'calibration-rig' && <CalibrationRigMesh />}
+      <group rotation={[0, rotationY, 0]}>
+        <group ref={spinGroupRef}>
+          {presetId === 'beacon' && <BeaconMesh />}
+          {presetId === 'pavilion' && <PavilionMesh />}
+          {presetId === 'calibration-rig' && <CalibrationRigMesh />}
+        </group>
       </group>
 
       {selected && (

@@ -16,6 +16,9 @@ export interface ActiveWorldXRHandle {
   createPersistentAnchor: (
     anchorId: string,
     hitResult?: XRHitTestResult,
+    xrFrame?: XRFrame,
+    referenceSpace?: XRReferenceSpace,
+    poseTransform?: XRRigidTransform,
   ) => Promise<XRAnchor | null>;
   deleteAnchor: (anchorId: string) => void;
   clearAnchors: () => void;
@@ -187,23 +190,70 @@ export async function startWorldXRSession(
   const createPersistentAnchor = async (
     anchorId: string,
     hitResult?: XRHitTestResult,
+    xrFrame?: XRFrame,
+    referenceSpace?: XRReferenceSpace,
+    poseTransform?: XRRigidTransform,
   ): Promise<XRAnchor | null> => {
-    if (!hitResult || typeof hitResult.createAnchor !== 'function') {
-      return null;
-    }
     try {
-      const anchor = await hitResult.createAnchor();
+      let anchor: XRAnchor | null | undefined = null;
+
+      if (hitResult && typeof hitResult.createAnchor === 'function') {
+        anchor = await hitResult.createAnchor();
+      } else if (
+        xrFrame &&
+        referenceSpace &&
+        poseTransform &&
+        typeof (
+          xrFrame as XRFrame & {
+            createAnchor?: (
+              pose: XRRigidTransform,
+              space: XRSpace,
+            ) => Promise<XRAnchor>;
+          }
+        ).createAnchor === 'function'
+      ) {
+        anchor = await (
+          xrFrame as XRFrame & {
+            createAnchor: (
+              pose: XRRigidTransform,
+              space: XRSpace,
+            ) => Promise<XRAnchor>;
+          }
+        ).createAnchor(poseTransform, referenceSpace);
+      } else {
+        return null;
+      }
+
       if (anchor) {
         anchors.set(anchorId, anchor);
         onAnchorStatusChange?.('confirmed');
         return anchor;
       }
       return null;
-    } catch {
-      onAnchorStatusChange?.('unsupported');
+    } catch (err) {
+      // Only mark anchors unsupported if not a transient invalid-frame error.
+      const errName = err instanceof DOMException ? err.name : '';
+      if (errName !== 'InvalidStateError') {
+        onAnchorStatusChange?.('unsupported');
+      }
       return null;
     }
   };
+
+  // Prevent taps on interactive HUD controls inside DOM Overlay from firing WebXR `select`
+  const handleBeforeXRSelect = (event: Event) => {
+    const target = event.target;
+    if (
+      target instanceof Element &&
+      target.closest(
+        '.top-bar, .debug-panel, .control-dock, .info-card, .modal-sheet, button, input, select, textarea, label',
+      )
+    ) {
+      event.preventDefault();
+    }
+  };
+
+  overlayRoot?.addEventListener('beforexrselect', handleBeforeXRSelect);
 
   let cleanedUp = false;
   const cleanup = () => {
@@ -223,6 +273,7 @@ export async function startWorldXRSession(
       hitTestSource = null;
     }
 
+    overlayRoot?.removeEventListener('beforexrselect', handleBeforeXRSelect);
     session.removeEventListener('select', handleSelect);
     session.removeEventListener('end', handleEnd);
     gl.setClearAlpha(previousClearAlpha);

@@ -7,11 +7,19 @@ export interface HitPoseSnapshot {
   position: Vec3Tuple;
   quaternion: QuatTuple;
   hitResult: XRHitTestResult;
+  poseTransform?: XRRigidTransform;
 }
+
+export type FramePlacementCallback = (
+  pose: HitPoseSnapshot,
+  xrFrame: XRFrame,
+  referenceSpace: XRReferenceSpace,
+) => void;
 
 export interface WorldARReticleProps {
   hitTestSource: XRHitTestSource | null;
   latestHitPoseRef: MutableRefObject<HitPoseSnapshot | null>;
+  pendingPlacementRef?: MutableRefObject<FramePlacementCallback | null>;
   onHitDetectedChange?: (detected: boolean) => void;
 }
 
@@ -28,6 +36,7 @@ const tempScale = new THREE.Vector3();
 export function WorldARReticle({
   hitTestSource,
   latestHitPoseRef,
+  pendingPlacementRef,
   onHitDetectedChange,
 }: WorldARReticleProps) {
   const reticleRef = useRef<THREE.Group>(null);
@@ -69,7 +78,7 @@ export function WorldARReticle({
         reticle.position.copy(tempPosition);
         reticle.quaternion.copy(tempQuaternion);
 
-        latestHitPoseRef.current = {
+        const snapshot: HitPoseSnapshot = {
           position: [tempPosition.x, tempPosition.y, tempPosition.z],
           quaternion: [
             tempQuaternion.x,
@@ -78,7 +87,17 @@ export function WorldARReticle({
             tempQuaternion.w,
           ],
           hitResult,
+          poseTransform: hitPose.transform,
         };
+        latestHitPoseRef.current = snapshot;
+
+        // Execute queued placement synchronously inside the active XRFrame
+        // so hitResult.createAnchor() / xrFrame.createAnchor() succeeds on ARCore.
+        if (pendingPlacementRef?.current) {
+          const runPlacement = pendingPlacementRef.current;
+          pendingPlacementRef.current = null;
+          runPlacement(snapshot, xrFrame, referenceSpace);
+        }
 
         if (!lastDetectedRef.current) {
           lastDetectedRef.current = true;

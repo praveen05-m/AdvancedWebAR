@@ -76,19 +76,20 @@ export function ModelRenderer({
     <group
       position={position}
       quaternion={quaternion}
-      rotation={quaternion ? undefined : [0, rotationY, 0]}
       scale={scale}
       onClick={handleClick}
     >
-      <group ref={spinRef}>
-        {customModelUrl ? (
-          <UploadedGltfModel url={customModelUrl} />
-        ) : (
-          <mesh position={[0, 0.15, 0]}>
-            <boxGeometry args={[0.25, 0.25, 0.25]} />
-            <meshStandardMaterial color="#94a3b8" />
-          </mesh>
-        )}
+      <group rotation={[0, rotationY, 0]}>
+        <group ref={spinRef}>
+          {customModelUrl ? (
+            <UploadedGltfModel url={customModelUrl} />
+          ) : (
+            <mesh position={[0, 0.15, 0]}>
+              <boxGeometry args={[0.25, 0.25, 0.25]} />
+              <meshStandardMaterial color="#94a3b8" />
+            </mesh>
+          )}
+        </group>
       </group>
 
       {selected && (

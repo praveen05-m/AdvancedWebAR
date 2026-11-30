@@ -8,12 +8,17 @@ import type {
   PlacedModelInstance,
   Vec3Tuple,
 } from '../../shared/types';
-import { WorldARReticle, type HitPoseSnapshot } from '../world-tracking/WorldARReticle';
+import {
+  WorldARReticle,
+  type FramePlacementCallback,
+  type HitPoseSnapshot,
+} from '../world-tracking/WorldARReticle';
 
 export interface ModelARSceneProps {
   isWebXRActive: boolean;
   hitTestSource: XRHitTestSource | null;
   latestHitPoseRef: MutableRefObject<HitPoseSnapshot | null>;
+  pendingPlacementRef: MutableRefObject<FramePlacementCallback | null>;
   models: PlacedModelInstance[];
   selectedModelId: string | null;
   interactionMode: ModelInteractionMode;
@@ -34,6 +39,7 @@ export function ModelARScene({
   isWebXRActive,
   hitTestSource,
   latestHitPoseRef,
+  pendingPlacementRef,
   models,
   selectedModelId,
   interactionMode,
@@ -51,6 +57,7 @@ export function ModelARScene({
         <WorldARReticle
           hitTestSource={hitTestSource}
           latestHitPoseRef={latestHitPoseRef}
+          pendingPlacementRef={pendingPlacementRef}
           onHitDetectedChange={onHitDetectedChange}
         />
         {models.map((item) => (

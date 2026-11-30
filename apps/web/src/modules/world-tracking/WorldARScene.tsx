@@ -5,13 +5,18 @@ import * as THREE from 'three';
 import { ModelRenderer } from '../../rendering/ModelRenderer';
 import { SceneLighting } from '../../rendering/SceneLighting';
 import type { PlacedModelInstance, Vec3Tuple } from '../../shared/types';
-import { WorldARReticle, type HitPoseSnapshot } from './WorldARReticle';
+import {
+  WorldARReticle,
+  type FramePlacementCallback,
+  type HitPoseSnapshot,
+} from './WorldARReticle';
 
 export interface WorldARSceneProps {
   isWebXRActive: boolean;
   hitTestSource: XRHitTestSource | null;
   anchorsMapRef: MutableRefObject<Map<string, XRAnchor>>;
   latestHitPoseRef: MutableRefObject<HitPoseSnapshot | null>;
+  pendingPlacementRef: MutableRefObject<FramePlacementCallback | null>;
   xrAnchors: PlacedModelInstance[];
   selectedAnchorId: string | null;
   fallbackModels: PlacedModelInstance[];
@@ -92,6 +97,7 @@ export function WorldARScene({
   hitTestSource,
   anchorsMapRef,
   latestHitPoseRef,
+  pendingPlacementRef,
   xrAnchors,
   selectedAnchorId,
   fallbackModels,
@@ -108,6 +114,7 @@ export function WorldARScene({
         <WorldARReticle
           hitTestSource={hitTestSource}
           latestHitPoseRef={latestHitPoseRef}
+          pendingPlacementRef={pendingPlacementRef}
           onHitDetectedChange={onHitDetectedChange}
         />
         {xrAnchors.map((anchor) => (

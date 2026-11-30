@@ -125,6 +125,54 @@ export function slerpQuaternion(
 }
 
 /**
+ * Maps a normalized `[x, y, w, h]` video-space bounding box into normalized
+ * viewport coordinates when the `<video>` element uses CSS `object-fit: cover`.
+ * Eliminates horizontal/vertical box drift on portrait mobile screens.
+ */
+export function mapVideoBBoxToCoverViewport(
+  bbox: NormalizedBBox,
+  videoWidth: number,
+  videoHeight: number,
+  viewportWidth: number,
+  viewportHeight: number,
+): NormalizedBBox {
+  if (
+    videoWidth <= 0 ||
+    videoHeight <= 0 ||
+    viewportWidth <= 0 ||
+    viewportHeight <= 0
+  ) {
+    return bbox;
+  }
+
+  const scale = Math.max(
+    viewportWidth / videoWidth,
+    viewportHeight / videoHeight,
+  );
+  const renderedWidth = videoWidth * scale;
+  const renderedHeight = videoHeight * scale;
+  const offsetX = (viewportWidth - renderedWidth) * 0.5;
+  const offsetY = (viewportHeight - renderedHeight) * 0.5;
+
+  const px = bbox[0] * renderedWidth + offsetX;
+  const py = bbox[1] * renderedHeight + offsetY;
+  const pw = bbox[2] * renderedWidth;
+  const ph = bbox[3] * renderedHeight;
+
+  const x1 = Math.max(0, Math.min(viewportWidth, px));
+  const y1 = Math.max(0, Math.min(viewportHeight, py));
+  const x2 = Math.max(0, Math.min(viewportWidth, px + pw));
+  const y2 = Math.max(0, Math.min(viewportHeight, py + ph));
+
+  return [
+    x1 / viewportWidth,
+    y1 / viewportHeight,
+    Math.max(0, x2 - x1) / viewportWidth,
+    Math.max(0, y2 - y1) / viewportHeight,
+  ];
+}
+
+/**
  * Projects a normalized 2D bounding box onto an estimated camera-space plane
  * solely for rendering attached 3D overlay models. Clearly marked as
  * `2d-bbox-projected` (NOT true 6DoF).

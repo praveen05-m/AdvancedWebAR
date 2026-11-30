@@ -15,6 +15,7 @@ export {
   DEFAULT_TRACKER_CONFIG,
   MultiObjectTracker,
   computeIoU,
+  mapVideoBBoxToCoverViewport,
   projectBBoxToCameraPlane,
   slerpQuaternion,
   smoothBBox,

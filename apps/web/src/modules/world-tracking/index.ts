@@ -1,3 +1,6 @@
 export { WorldARScene } from './WorldARScene';
 export { WorldARControls } from './WorldARControls';
-export type { HitPoseSnapshot } from './WorldARReticle';
+export type {
+  FramePlacementCallback,
+  HitPoseSnapshot,
+} from './WorldARReticle';

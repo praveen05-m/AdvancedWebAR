@@ -1,11 +1,33 @@
-import type { ReactNode } from 'react';
-import { Canvas } from '@react-three/fiber';
-import type * as THREE from 'three';
+import { useEffect, type ReactNode } from 'react';
+import { Canvas, useThree } from '@react-three/fiber';
+import * as THREE from 'three';
 
 export interface ARSceneCanvasProps {
   children: ReactNode;
   transparentBackground: boolean;
   onRendererReady: (gl: THREE.WebGLRenderer) => void;
+}
+
+const STAGE_BG_COLOR = new THREE.Color('#0b1020');
+
+function CanvasBackgroundController({
+  transparentBackground,
+}: {
+  transparentBackground: boolean;
+}) {
+  const { gl, scene } = useThree();
+
+  useEffect(() => {
+    if (transparentBackground) {
+      scene.background = null;
+      gl.setClearColor(0x000000, 0);
+    } else {
+      scene.background = STAGE_BG_COLOR;
+      gl.setClearColor(STAGE_BG_COLOR, 1);
+    }
+  }, [transparentBackground, gl, scene]);
+
+  return null;
 }
 
 /**
@@ -34,7 +56,9 @@ export function ARSceneCanvas({
           onRendererReady(gl);
         }}
       >
-        {!transparentBackground && <color attach="background" args={['#0b1020']} />}
+        <CanvasBackgroundController
+          transparentBackground={transparentBackground}
+        />
         {children}
       </Canvas>
     </div>

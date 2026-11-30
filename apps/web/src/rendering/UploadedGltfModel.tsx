@@ -58,21 +58,25 @@ export function UploadedGltfModel({
         });
 
         const box = new THREE.Box3().setFromObject(loadedRoot);
-        const size = new THREE.Vector3();
-        const center = new THREE.Vector3();
-        box.getSize(size);
-        box.getCenter(center);
-
-        const maxDim = Math.max(size.x, size.y, size.z, 0.001);
-        const scaleFactor = targetHeightMeters / maxDim;
-
         const wrapper = new THREE.Group();
-        loadedRoot.scale.setScalar(scaleFactor);
-        loadedRoot.position.set(
-          -center.x * scaleFactor,
-          -box.min.y * scaleFactor,
-          -center.z * scaleFactor,
-        );
+
+        if (!box.isEmpty()) {
+          const size = new THREE.Vector3();
+          const center = new THREE.Vector3();
+          box.getSize(size);
+          box.getCenter(center);
+
+          const maxDim = Math.max(size.x, size.y, size.z, 0.001);
+          if (Number.isFinite(maxDim) && maxDim > 0) {
+            const scaleFactor = targetHeightMeters / maxDim;
+            loadedRoot.scale.setScalar(scaleFactor);
+            loadedRoot.position.set(
+              -center.x * scaleFactor,
+              -box.min.y * scaleFactor,
+              -center.z * scaleFactor,
+            );
+          }
+        }
         wrapper.add(loadedRoot);
 
         setNormalizedGroup(wrapper);

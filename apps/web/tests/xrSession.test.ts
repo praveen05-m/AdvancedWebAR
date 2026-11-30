@@ -143,4 +143,82 @@ describe('WebXR World AR Session & Persistent Anchor Lifecycle', () => {
       expect.stringContaining('hit-test is not supported'),
     );
   });
+
+  it('prevents beforexrselect on interactive HUD controls and falls back to xrFrame.createAnchor when hitResult.createAnchor is absent', async () => {
+    Object.defineProperty(window, 'isSecureContext', {
+      configurable: true,
+      value: true,
+    });
+
+    const mockAnchor = {
+      anchorSpace: {} as XRSpace,
+      delete: vi.fn(),
+    } as unknown as XRAnchor;
+
+    const mockSession = {
+      enabledFeatures: ['local', 'hit-test', 'anchors', 'dom-overlay'],
+      domOverlayState: { type: 'screen' },
+      requestReferenceSpace: vi.fn().mockResolvedValue({}),
+      requestHitTestSource: vi.fn().mockResolvedValue({ cancel: vi.fn() }),
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      end: vi.fn().mockResolvedValue(undefined),
+    };
+
+    Object.defineProperty(navigator, 'xr', {
+      configurable: true,
+      value: {
+        isSessionSupported: vi.fn().mockResolvedValue(true),
+        requestSession: vi.fn().mockResolvedValue(mockSession),
+      },
+    });
+
+    const overlayRoot = document.createElement('div');
+    const controlDock = document.createElement('section');
+    controlDock.className = 'control-dock';
+    const btn = document.createElement('button');
+    controlDock.appendChild(btn);
+    overlayRoot.appendChild(controlDock);
+
+    const handle = await startWorldXRSession({
+      purpose: 'world-ar',
+      gl: createMockRenderer(),
+      overlayRoot,
+      onSessionStateChange: vi.fn(),
+      onHitTestStatusChange: vi.fn(),
+      onAnchorStatusChange: vi.fn(),
+      onSelect: vi.fn(),
+      onEnded: vi.fn(),
+    });
+
+    // Tapping a button inside .control-dock must prevent WebXR select propagation
+    const hudEvent = new Event('beforexrselect', {
+      bubbles: true,
+      cancelable: true,
+    });
+    btn.dispatchEvent(hudEvent);
+    expect(hudEvent.defaultPrevented).toBe(true);
+
+    // Tapping empty overlay background must NOT prevent WebXR select
+    const canvasTapEvent = new Event('beforexrselect', {
+      bubbles: true,
+      cancelable: true,
+    });
+    overlayRoot.dispatchEvent(canvasTapEvent);
+    expect(canvasTapEvent.defaultPrevented).toBe(false);
+
+    // Fallback to xrFrame.createAnchor when hitResult lacks createAnchor
+    const mockFrame = {
+      createAnchor: vi.fn().mockResolvedValue(mockAnchor),
+    } as unknown as XRFrame;
+    const created = await handle!.createPersistentAnchor(
+      'frame-anchor-1',
+      {} as XRHitTestResult,
+      mockFrame,
+      {} as XRReferenceSpace,
+      {} as XRRigidTransform,
+    );
+    expect(created).toBe(mockAnchor);
+    expect(handle!.anchors.has('frame-anchor-1')).toBe(true);
+  });
 });

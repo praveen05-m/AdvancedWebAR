@@ -11,6 +11,7 @@ import type {
 export interface ModelARControlsProps {
   capabilities: CapabilityReport;
   sessionState: WebXRSessionState;
+  sessionMessage?: string;
   hitDetected: boolean;
   activeAssetId: ModelAssetId;
   customModels: CustomModelAsset[];
@@ -35,6 +36,7 @@ export interface ModelARControlsProps {
 export function ModelARControls({
   capabilities,
   sessionState,
+  sessionMessage,
   hitDetected,
   activeAssetId,
   customModels,
@@ -89,6 +91,12 @@ export function ModelARControls({
         </div>
         <span className="count-pill">{totalModels} placed</span>
       </div>
+
+      {sessionMessage && sessionState === 'error' && (
+        <div className="alert-banner" role="alert">
+          {sessionMessage}
+        </div>
+      )}
 
       {/* Built-in presets + custom uploaded GLB/GLTF models */}
       <div className="pill-row" role="group" aria-label="3D Model Assets">

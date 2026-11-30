@@ -1,4 +1,6 @@
+import { useEffect } from 'react';
 import { Html } from '@react-three/drei';
+import { useThree } from '@react-three/fiber';
 import { ModelRenderer } from '../../rendering/ModelRenderer';
 import { SceneLighting } from '../../rendering/SceneLighting';
 import type { CustomModelAsset, ModelAssetId } from '../../shared/types';
@@ -11,6 +13,31 @@ export interface InfoOverlay3DLayerProps {
   attachedModelsByTrack: Record<string, ModelAssetId>;
   customModels: CustomModelAsset[];
   customRegistrations: CustomObjectRegistration[];
+}
+
+/**
+ * Aligns the R3F camera to camera-space identity `[0, 0, 0]` looking down `-Z`
+ * while Object Tracking is active so 2D-projected and 6DoF overlays match the
+ * live `<video>` feed, and restores the default 3D stage camera on unmount.
+ */
+function ObjectTrackingCameraRig() {
+  const { camera } = useThree();
+
+  useEffect(() => {
+    camera.position.set(0, 0, 0);
+    camera.up.set(0, 1, 0);
+    camera.lookAt(0, 0, -1);
+    camera.updateProjectionMatrix();
+
+    return () => {
+      camera.position.set(2.1, 1.65, 2.45);
+      camera.up.set(0, 1, 0);
+      camera.lookAt(0, 0.22, 0);
+      camera.updateProjectionMatrix();
+    };
+  }, [camera]);
+
+  return null;
 }
 
 /**
@@ -27,6 +54,7 @@ export function InfoOverlay3DLayer({
 }: InfoOverlay3DLayerProps) {
   return (
     <>
+      <ObjectTrackingCameraRig />
       <SceneLighting enableShadows={false} />
       {tracks.map((track) => {
         const attachedAssetId = attachedModelsByTrack[track.trackId];

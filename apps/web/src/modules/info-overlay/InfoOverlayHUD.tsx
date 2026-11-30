@@ -1,4 +1,6 @@
+import { useEffect, useState } from 'react';
 import type { CustomObjectRegistration } from '../custom-object/registry';
+import { mapVideoBBoxToCoverViewport } from '../object-tracking/tracker';
 import type { TrackedObject } from '../object-tracking/types';
 import { resolveObjectInfo } from './catalog';
 
@@ -7,6 +9,7 @@ export interface InfoOverlayHUDProps {
   selectedTrackId: string | null;
   attachedModelsByTrack: Record<string, string>;
   customRegistrations: CustomObjectRegistration[];
+  videoDimensions?: { width: number; height: number } | null;
   onSelectTrack: (trackId: string | null) => void;
   onAttachModelToTrack: (trackId: string) => void;
   onDetachModelFromTrack: (trackId: string) => void;
@@ -21,10 +24,25 @@ export function InfoOverlayHUD({
   selectedTrackId,
   attachedModelsByTrack,
   customRegistrations,
+  videoDimensions,
   onSelectTrack,
   onAttachModelToTrack,
   onDetachModelFromTrack,
 }: InfoOverlayHUDProps) {
+  const [cardDismissed, setCardDismissed] = useState(false);
+  const [viewport, setViewport] = useState(() => ({
+    width: typeof window !== 'undefined' ? window.innerWidth : 0,
+    height: typeof window !== 'undefined' ? window.innerHeight : 0,
+  }));
+
+  useEffect(() => {
+    const handleResize = () => {
+      setViewport({ width: window.innerWidth, height: window.innerHeight });
+    };
+    window.addEventListener('resize', handleResize);
+    return () => window.removeEventListener('resize', handleResize);
+  }, []);
+
   const selectedTrack =
     tracks.find((t) => t.trackId === selectedTrackId) ?? tracks[0] ?? null;
   const selectedInfo = selectedTrack
@@ -33,12 +51,20 @@ export function InfoOverlayHUD({
 
   return (
     <>
-      {/* Live normalized bounding boxes over camera feed */}
+      {/* Live normalized bounding boxes aligned to object-fit: cover camera feed */}
       <div className="tracking-bbox-layer" aria-label="Detected Object Boxes">
         {tracks.map((track) => {
           const info = resolveObjectInfo(track.className, customRegistrations);
           const isSelected = selectedTrack?.trackId === track.trackId;
-          const [x, y, w, h] = track.bbox;
+          const [x, y, w, h] = videoDimensions
+            ? mapVideoBBoxToCoverViewport(
+                track.bbox,
+                videoDimensions.width,
+                videoDimensions.height,
+                viewport.width,
+                viewport.height,
+              )
+            : track.bbox;
           const confidencePct = Math.round(track.confidence * 100);
           const hasAttachment = Boolean(attachedModelsByTrack[track.trackId]);
 
@@ -55,7 +81,10 @@ export function InfoOverlayHUD({
                 width: `${w * 100}%`,
                 height: `${h * 100}%`,
               }}
-              onClick={() => onSelectTrack(track.trackId)}
+              onClick={() => {
+                setCardDismissed(false);
+                onSelectTrack(track.trackId);
+              }}
             >
               <span className="bbox-tag">
                 <strong>{info.displayName}</strong> · {confidencePct}% ·{' '}
@@ -68,7 +97,7 @@ export function InfoOverlayHUD({
       </div>
 
       {/* Selected Object Information Card */}
-      {selectedTrack && selectedInfo && (
+      {selectedTrack && selectedInfo && !cardDismissed && (
         <aside className="info-card" aria-label="Tracked Object Information">
           <div className="info-card-header">
             <div>
@@ -84,6 +113,14 @@ export function InfoOverlayHUD({
                   ? '6DoF Pose'
                   : '2D NN Overlay'}
               </span>
+              <button
+                type="button"
+                className="btn-ghost-sm"
+                aria-label="Hide object info card"
+                onClick={() => setCardDismissed(true)}
+              >
+                ×
+              </button>
             </div>
           </div>
 

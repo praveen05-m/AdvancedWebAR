@@ -199,7 +199,7 @@ export function WorldARControls({
                 {canStartWebXR
                   ? 'This device reports WebXR immersive-ar support. Start a real WebXR session to probe live hit-test surface detection and persistent XRAnchors.'
                   : capabilities.immersiveAr === 'insecure-context'
-                    ? 'Opened over plain HTTP on LAN. Mobile browsers disable WebXR & camera unless served over HTTPS (use npm run dev:https or Cloudflare Quick Tunnel). Showing a virtual ground-plane demo below.'
+                    ? 'Opened over plain HTTP. Mobile browsers disable WebXR and camera access unless the site is served over HTTPS. Showing a virtual ground-plane demo below.'
                     : 'This browser/device does not support WebXR immersive-ar (e.g., desktop browsers or iOS Safari). Showing a clearly labeled virtual ground-plane demo — not real World AR.'}
               </p>
             </div>

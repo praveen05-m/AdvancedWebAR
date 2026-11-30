@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   MultiObjectTracker,
   computeIoU,
+  mapVideoBBoxToCoverViewport,
   slerpQuaternion,
   smoothBBox,
   smoothVec3,
@@ -116,5 +117,23 @@ describe('MultiObjectTracker & Math Primitives', () => {
       133,
     );
     expect(p2[0].position?.[0]).toBeCloseTo(0.2, 5);
+  });
+
+  it('maps normalized video bounding boxes accurately onto object-fit: cover portrait viewports', () => {
+    // 640x480 landscape camera displayed on a 400x800 portrait screen:
+    // scale = max(400/640, 800/480) = 5/3 -> rendered = 1066.67 x 800, offsetX = -333.33
+    // A centered box [0.4, 0.25, 0.2, 0.5] should stay centered horizontally at x=0.5
+    const mapped = mapVideoBBoxToCoverViewport(
+      [0.4, 0.25, 0.2, 0.5],
+      640,
+      480,
+      400,
+      800,
+    );
+    const centerX = mapped[0] + mapped[2] / 2;
+    expect(centerX).toBeCloseTo(0.5, 4);
+    expect(mapped[1]).toBeCloseTo(0.25, 4);
+    expect(mapped[3]).toBeCloseTo(0.5, 4);
+    expect(mapped[2]).toBeGreaterThan(0.2); // wider in portrait viewport due to horizontal crop
   });
 });
