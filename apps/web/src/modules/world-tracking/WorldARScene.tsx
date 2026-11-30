@@ -14,7 +14,15 @@ import {
   WorldARReticle,
   type HitPoseSnapshot,
   type PendingPlacementRequest,
+  type ReticleFrameDiagnostics,
 } from './WorldARReticle';
+
+export interface AnchorPoseDiagnostics {
+  updateCount: number;
+  anchorId: string;
+  position: Vec3Tuple;
+  error?: string;
+}
 
 export interface WorldARSceneProps {
   isWebXRActive: boolean;
@@ -28,6 +36,9 @@ export interface WorldARSceneProps {
   onSelectAnchor: (id: string | null) => void;
   onFallbackPlaceAtPoint: (point: Vec3Tuple) => void;
   onHitDetectedChange: (detected: boolean) => void;
+  onFrameDiagnostics?: (info: ReticleFrameDiagnostics) => void;
+  onAnchorPoseDiagnostics?: (info: AnchorPoseDiagnostics) => void;
+  onObjectRendered?: (count: number, assetIds: string[]) => void;
 }
 
 const anchorMatrix = new THREE.Matrix4();
@@ -40,6 +51,7 @@ interface AnchoredModelNodeProps {
   anchorsMapRef: MutableRefObject<Map<string, XRAnchor>>;
   selected: boolean;
   onSelect: () => void;
+  onAnchorPoseDiagnostics?: (info: AnchorPoseDiagnostics) => void;
 }
 
 /**
@@ -53,8 +65,11 @@ function AnchoredModelNode({
   anchorsMapRef,
   selected,
   onSelect,
+  onAnchorPoseDiagnostics,
 }: AnchoredModelNodeProps) {
   const groupRef = useRef<THREE.Group>(null);
+  const poseUpdateCountRef = useRef(0);
+  const lastPoseEmitRef = useRef(0);
   const { gl } = useThree();
 
   useLayoutEffect(() => {
@@ -95,9 +110,34 @@ function AnchoredModelNode({
         anchorMatrix.decompose(anchorPos, anchorQuat, anchorScale);
         groupRef.current.position.copy(anchorPos);
         groupRef.current.quaternion.copy(anchorQuat);
+        poseUpdateCountRef.current += 1;
+
+        if (onAnchorPoseDiagnostics) {
+          const now = performance.now();
+          if (
+            poseUpdateCountRef.current === 1 ||
+            now - lastPoseEmitRef.current >= 450
+          ) {
+            lastPoseEmitRef.current = now;
+            onAnchorPoseDiagnostics({
+              updateCount: poseUpdateCountRef.current,
+              anchorId: item.anchorId,
+              position: [anchorPos.x, anchorPos.y, anchorPos.z],
+            });
+          }
+        }
       }
-    } catch {
-      // Ignore transient InvalidStateError if anchor is deleted or untracked mid-frame.
+    } catch (err) {
+      if (onAnchorPoseDiagnostics) {
+        const errText =
+          err instanceof Error ? `${err.name}: ${err.message}` : String(err);
+        onAnchorPoseDiagnostics({
+          updateCount: poseUpdateCountRef.current,
+          anchorId: item.anchorId,
+          position: item.position,
+          error: `xrFrame.getPose(anchorSpace) failed: ${errText}`,
+        });
+      }
     }
   });
 
@@ -133,8 +173,20 @@ export function WorldARScene({
   onSelectAnchor,
   onFallbackPlaceAtPoint,
   onHitDetectedChange,
+  onFrameDiagnostics,
+  onAnchorPoseDiagnostics,
+  onObjectRendered,
 }: WorldARSceneProps) {
   const [fallbackHover, setFallbackHover] = useState<Vec3Tuple | null>(null);
+
+  useLayoutEffect(() => {
+    if (isWebXRActive && xrAnchors.length > 0) {
+      onObjectRendered?.(
+        xrAnchors.length,
+        xrAnchors.map((a) => a.assetId),
+      );
+    }
+  }, [isWebXRActive, xrAnchors, onObjectRendered]);
 
   if (isWebXRActive) {
     return (
@@ -145,6 +197,7 @@ export function WorldARScene({
           latestHitPoseRef={latestHitPoseRef}
           pendingPlacementRef={pendingPlacementRef}
           onHitDetectedChange={onHitDetectedChange}
+          onFrameDiagnostics={onFrameDiagnostics}
         />
         {xrAnchors.map((anchor) => (
           <AnchoredModelNode
@@ -153,6 +206,7 @@ export function WorldARScene({
             anchorsMapRef={anchorsMapRef}
             selected={anchor.id === selectedAnchorId}
             onSelect={() => onSelectAnchor(anchor.id)}
+            onAnchorPoseDiagnostics={onAnchorPoseDiagnostics}
           />
         ))}
       </>

@@ -5,6 +5,17 @@ import type {
   WebXRSessionPurpose,
   WebXRSessionState,
 } from '../shared/types';
+import type {
+  XRDiagnosticStepId,
+  XRDiagnosticStepStatus,
+} from './xrDiagnostics';
+
+export type XRDiagnosticReporter = (
+  id: XRDiagnosticStepId,
+  status: XRDiagnosticStepStatus,
+  detail: string,
+  error?: string,
+) => void;
 
 export interface ActiveWorldXRHandle {
   purpose: WebXRSessionPurpose;
@@ -38,6 +49,7 @@ export interface StartWorldXROptions {
   onBlendModeChange?: (
     mode: 'unknown' | 'opaque' | 'additive' | 'alpha-blend',
   ) => void;
+  onDiagnosticStep?: XRDiagnosticReporter;
   onSelect: () => void;
   onEnded: () => void;
 }
@@ -79,29 +91,40 @@ export async function startWorldXRSession(
     onAnchorStatusChange,
     onDomOverlayStatusChange,
     onBlendModeChange,
+    onDiagnosticStep,
     onSelect,
     onEnded,
   } = options;
 
+  const reportStep = (
+    id: XRDiagnosticStepId,
+    status: XRDiagnosticStepStatus,
+    detail: string,
+    error?: string,
+  ) => {
+    onDiagnosticStep?.(id, status, detail, error);
+  };
+
   if (!window.isSecureContext) {
-    onSessionStateChange(
-      'error',
-      'WebXR requires a secure context (HTTPS or localhost).',
-    );
+    const msg = 'WebXR requires a secure context (HTTPS or localhost).';
+    reportStep(2, 'fail', msg, msg);
+    onSessionStateChange('error', msg);
     onHitTestStatusChange('insecure-context');
     onAnchorStatusChange?.('insecure-context');
     return null;
   }
 
   if (!navigator.xr) {
-    onSessionStateChange(
-      'error',
-      'WebXR (navigator.xr) is not available in this browser. Open this HTTPS link in Google Chrome on Android.',
-    );
+    const msg =
+      'WebXR (navigator.xr) is not available in this browser. Open this HTTPS link in Google Chrome on Android.';
+    reportStep(2, 'fail', 'navigator.xr is missing', msg);
+    onSessionStateChange('error', msg);
     onHitTestStatusChange('unsupported');
     onAnchorStatusChange?.('unsupported');
     return null;
   }
+
+  reportStep(2, 'pass', 'navigator.xr is available');
 
   // Call requestSession() IMMEDIATELY inside the user gesture without awaiting
   // isSessionSupported() first — awaiting another async IPC call beforehand can
@@ -125,14 +148,26 @@ export async function startWorldXRSession(
     ...(overlayRoot ? { domOverlay: { root: overlayRoot } } : {}),
   };
 
+  reportStep(
+    4,
+    'running',
+    `Calling navigator.xr.requestSession("immersive-ar", { optionalFeatures: [${optionalFeatures.join(', ')}], domOverlay: ${Boolean(overlayRoot)} })`,
+  );
+
   let session: XRSession;
   try {
     session = await navigator.xr.requestSession('immersive-ar', sessionInit);
   } catch (error) {
+    const rawError =
+      error instanceof DOMException || error instanceof Error
+        ? `${error.name}: ${error.message}`
+        : String(error);
     const message = formatXRError(
       error,
       'Unable to start WebXR immersive-ar session.',
     );
+    reportStep(4, 'pass', 'requestSession("immersive-ar") invoked');
+    reportStep(5, 'fail', rawError, message);
     onSessionStateChange('error', message);
     if (error instanceof DOMException && error.name === 'NotSupportedError') {
       onHitTestStatusChange('unsupported');
@@ -140,6 +175,31 @@ export async function startWorldXRSession(
     }
     return null;
   }
+
+  const extendedSession = session as XRSessionWithFeatures;
+  const enabledFeatures = extendedSession.enabledFeatures ?? [];
+  const environmentBlendMode = extendedSession.environmentBlendMode ?? 'unknown';
+  const domOverlayType = extendedSession.domOverlayState?.type ?? 'none';
+
+  reportStep(4, 'pass', 'requestSession("immersive-ar") invoked');
+  reportStep(
+    5,
+    'pass',
+    `Session granted. enabledFeatures=[${enabledFeatures.join(', ') || 'not exposed'}]`,
+  );
+  reportStep(
+    6,
+    'pass',
+    `mode=immersive-ar | purpose=${purpose} | domOverlay=${domOverlayType}`,
+  );
+  reportStep(
+    7,
+    environmentBlendMode === 'opaque' ? 'fail' : 'pass',
+    `environmentBlendMode=${environmentBlendMode}`,
+    environmentBlendMode === 'opaque'
+      ? 'environmentBlendMode is "opaque" (no camera passthrough).'
+      : undefined,
+  );
 
   // Clear Three.js scene background and renderer alpha BEFORE attaching the XR
   // session so the first WebXR frame never paints an opaque color over the camera feed.
@@ -161,6 +221,9 @@ export async function startWorldXRSession(
   ];
   let chosenRefSpace: XRReferenceSpaceType = 'local';
   let foundRefSpace = false;
+  const refSpaceFailures: string[] = [];
+
+  reportStep(8, 'running', 'Probing referenceSpace (local -> local-floor -> viewer)...');
 
   if (typeof session.requestReferenceSpace === 'function') {
     for (const candidate of refSpaceOrder) {
@@ -169,24 +232,52 @@ export async function startWorldXRSession(
         chosenRefSpace = candidate;
         foundRefSpace = true;
         break;
-      } catch {
-        // Try next reference space type.
+      } catch (err) {
+        const errText =
+          err instanceof Error ? `${err.name}: ${err.message}` : String(err);
+        refSpaceFailures.push(`${candidate}(${errText})`);
       }
     }
   } else {
     foundRefSpace = true;
   }
 
+  if (foundRefSpace) {
+    reportStep(
+      8,
+      'pass',
+      `Created "${chosenRefSpace}" referenceSpace${refSpaceFailures.length > 0 ? ` (skipped: ${refSpaceFailures.join('; ')})` : ''}`,
+    );
+  } else {
+    const errMsg = `All referenceSpace types failed: ${refSpaceFailures.join('; ')}`;
+    reportStep(8, 'fail', errMsg, errMsg);
+  }
+
   let sessionAttached = false;
   let attachError: unknown = null;
 
   if (foundRefSpace) {
+    reportStep(9, 'running', `Attaching gl.xr.setSession(session) with "${chosenRefSpace}"...`);
     try {
       gl.xr.setReferenceSpaceType(chosenRefSpace);
       await gl.xr.setSession(session);
       sessionAttached = true;
+      const contextAttrs =
+        typeof gl.getContext === 'function'
+          ? gl.getContext()?.getContextAttributes?.()
+          : null;
+      const xrCompat = (contextAttrs as { xrCompatible?: boolean } | null)
+        ?.xrCompatible;
+      reportStep(
+        9,
+        'pass',
+        `gl.xr.setSession OK | isPresenting=${String(gl.xr.isPresenting)} | xrCompatible=${String(xrCompat ?? 'unknown')}`,
+      );
     } catch (err) {
       attachError = err;
+      const rawErr =
+        err instanceof Error ? `${err.name}: ${err.message}` : String(err);
+      reportStep(9, 'fail', rawErr, rawErr);
     }
   } else {
     attachError = new DOMException(
@@ -215,9 +306,6 @@ export async function startWorldXRSession(
     return null;
   }
 
-  const extendedSession = session as XRSessionWithFeatures;
-  const enabledFeatures = extendedSession.enabledFeatures ?? [];
-  const environmentBlendMode = extendedSession.environmentBlendMode ?? 'unknown';
   onBlendModeChange?.(environmentBlendMode);
 
   const domOverlaySupported = Boolean(
@@ -227,16 +315,38 @@ export async function startWorldXRSession(
 
   let hitTestSource: XRHitTestSource | null = null;
   let hitTestErrorDetail = '';
+  reportStep(10, 'running', 'Requesting viewer referenceSpace + XRHitTestSource...');
   try {
     if (typeof session.requestHitTestSource === 'function') {
       const viewerSpace = await session.requestReferenceSpace('viewer');
       hitTestSource =
         (await session.requestHitTestSource({ space: viewerSpace })) ?? null;
+      if (hitTestSource) {
+        reportStep(10, 'pass', 'XRHitTestSource created on viewer space');
+      } else {
+        hitTestErrorDetail = ' (requestHitTestSource returned null)';
+        reportStep(
+          10,
+          'fail',
+          'session.requestHitTestSource returned null',
+          'session.requestHitTestSource returned null',
+        );
+      }
+    } else {
+      hitTestErrorDetail = ' (session.requestHitTestSource unavailable)';
+      reportStep(
+        10,
+        'fail',
+        'session.requestHitTestSource is not a function',
+        'session.requestHitTestSource is not a function',
+      );
     }
   } catch (err) {
     hitTestSource = null;
-    hitTestErrorDetail =
-      err instanceof Error ? ` (${err.name}: ${err.message})` : '';
+    const rawErr =
+      err instanceof Error ? `${err.name}: ${err.message}` : String(err);
+    hitTestErrorDetail = ` (${rawErr})`;
+    reportStep(10, 'fail', rawErr, rawErr);
   }
 
   const anchorsSupported = Boolean(
@@ -291,15 +401,29 @@ export async function startWorldXRSession(
   ): Promise<XRAnchor | null> => {
     let anchor: XRAnchor | null | undefined = null;
     let sawNotSupported = false;
+    let methodUsed = '';
+    const errors: string[] = [];
+
+    reportStep(
+      14,
+      'pass',
+      `Attempting XRAnchor "${anchorId}" (hitResult.createAnchor=${typeof hitResult?.createAnchor === 'function'}, xrFrame.createAnchor=${typeof (xrFrame as XRFrame & { createAnchor?: unknown })?.createAnchor === 'function'})`,
+    );
 
     // 1. Prefer plane-attached XRHitTestResult.createAnchor() when available.
     if (hitResult && typeof hitResult.createAnchor === 'function') {
       try {
         anchor = await hitResult.createAnchor();
+        if (anchor) {
+          methodUsed = 'hitResult.createAnchor()';
+        }
       } catch (err) {
         if (err instanceof DOMException && err.name === 'NotSupportedError') {
           sawNotSupported = true;
         }
+        const errText =
+          err instanceof Error ? `${err.name}: ${err.message}` : String(err);
+        errors.push(`hitResult.createAnchor: ${errText}`);
         anchor = null;
       }
     }
@@ -329,10 +453,16 @@ export async function startWorldXRSession(
             ) => Promise<XRAnchor>;
           }
         ).createAnchor(poseTransform, referenceSpace);
+        if (anchor) {
+          methodUsed = 'xrFrame.createAnchor()';
+        }
       } catch (err) {
         if (err instanceof DOMException && err.name === 'NotSupportedError') {
           sawNotSupported = true;
         }
+        const errText =
+          err instanceof Error ? `${err.name}: ${err.message}` : String(err);
+        errors.push(`xrFrame.createAnchor: ${errText}`);
         anchor = null;
       }
     }
@@ -340,8 +470,19 @@ export async function startWorldXRSession(
     if (anchor) {
       anchors.set(anchorId, anchor);
       onAnchorStatusChange?.('confirmed');
+      reportStep(
+        15,
+        'pass',
+        `XRAnchor created via ${methodUsed} (active anchors=${anchors.size})${errors.length > 0 ? ` | fallback after: ${errors.join('; ')}` : ''}`,
+      );
       return anchor;
     }
+
+    const failMsg =
+      errors.length > 0
+        ? errors.join(' ; ')
+        : 'Anchor API unavailable on hitResult/xrFrame (falling back to static hit-test pose).';
+    reportStep(15, 'fail', failMsg, failMsg);
 
     if (sawNotSupported && !anchorsSupported) {
       onAnchorStatusChange?.('unsupported');
@@ -355,7 +496,7 @@ export async function startWorldXRSession(
     if (
       target instanceof Element &&
       target.closest(
-        '.top-bar, .debug-panel, .control-dock, .info-card, .modal-sheet, button, input, select, textarea, label',
+        '.top-bar, .debug-panel, .xr-diag-panel, .control-dock, .info-card, .modal-sheet, button, input, select, textarea, label',
       )
     ) {
       event.preventDefault();

@@ -20,8 +20,12 @@ export interface WorldARControlsProps {
   xrAnchorCount: number;
   persistentAnchorCount: number;
   fallbackCount: number;
+  xrTraceOpen: boolean;
+  xrTracePassedCount: number;
+  xrTraceFailedSummary: string | null;
   onSelectAsset: (assetId: ModelAssetId) => void;
   onSelectAnchor: (id: string) => void;
+  onToggleXRTrace: () => void;
   onStartWebXR: () => void;
   onExitWebXR: () => void;
   onPlaceAtReticle: () => void;
@@ -47,8 +51,12 @@ export function WorldARControls({
   xrAnchorCount,
   persistentAnchorCount,
   fallbackCount,
+  xrTraceOpen,
+  xrTracePassedCount,
+  xrTraceFailedSummary,
   onSelectAsset,
   onSelectAnchor,
+  onToggleXRTrace,
   onStartWebXR,
   onExitWebXR,
   onPlaceAtReticle,
@@ -101,6 +109,18 @@ export function WorldARControls({
             </span>
           </div>
 
+          {sessionState === 'active-no-hit-test' && sessionMessage && (
+            <div className="alert-banner" role="alert">
+              {sessionMessage}
+            </div>
+          )}
+
+          {xrTraceFailedSummary && (
+            <div className="alert-banner" role="alert">
+              {xrTraceFailedSummary}
+            </div>
+          )}
+
           <div className="pill-row" role="group" aria-label="Anchor Model Asset">
             {MODEL_PRESETS.map((preset) => (
               <button
@@ -140,6 +160,16 @@ export function WorldARControls({
                 {hitDetected ? 'Place at Reticle' : 'Scanning Surface...'}
               </button>
             )}
+            <button
+              type="button"
+              className="btn-ghost"
+              onClick={onToggleXRTrace}
+            >
+              {xrTraceOpen
+                ? `Hide Trace (${xrTracePassedCount}/17)`
+                : `XR Trace (${xrTracePassedCount}/17)`}
+            </button>
+
             <button
               type="button"
               className="btn-ghost"
@@ -249,6 +279,12 @@ export function WorldARControls({
             </div>
           )}
 
+          {xrTraceFailedSummary && sessionState !== 'error' && (
+            <div className="alert-banner" role="alert">
+              {xrTraceFailedSummary}
+            </div>
+          )}
+
           <div className="pill-row" role="group" aria-label="Placement Model Asset">
             {MODEL_PRESETS.map((preset) => (
               <button
@@ -305,6 +341,16 @@ export function WorldARControls({
                 WebXR World AR Unavailable
               </button>
             )}
+
+            <button
+              type="button"
+              className="btn-ghost"
+              onClick={onToggleXRTrace}
+            >
+              {xrTraceOpen
+                ? `Hide Trace (${xrTracePassedCount}/17)`
+                : `XR Trace (${xrTracePassedCount}/17)`}
+            </button>
 
             <button
               type="button"

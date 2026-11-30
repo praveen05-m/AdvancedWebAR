@@ -21,14 +21,26 @@ export interface PendingPlacementRequest {
   callback: FramePlacementCallback;
 }
 
+export interface ReticleFrameDiagnostics {
+  xrFrameCount: number;
+  hitFrameCount: number;
+  lastHitCount: number;
+  reticleVisible: boolean;
+  reticlePos: Vec3Tuple | null;
+  hasReferenceSpace: boolean;
+  error?: string;
+}
+
 export interface WorldARReticleProps {
   hitTestSource: XRHitTestSource | null;
   latestHitPoseRef: MutableRefObject<HitPoseSnapshot | null>;
   pendingPlacementRef?: MutableRefObject<PendingPlacementRequest | null>;
   onHitDetectedChange?: (detected: boolean) => void;
+  onFrameDiagnostics?: (info: ReticleFrameDiagnostics) => void;
 }
 
 const PENDING_PLACEMENT_TTL_MS = 280;
+const DIAG_THROTTLE_MS = 350;
 
 const tempMatrix = new THREE.Matrix4();
 const tempPosition = new THREE.Vector3();
@@ -45,10 +57,28 @@ export function WorldARReticle({
   latestHitPoseRef,
   pendingPlacementRef,
   onHitDetectedChange,
+  onFrameDiagnostics,
 }: WorldARReticleProps) {
   const reticleRef = useRef<THREE.Group>(null);
   const lastDetectedRef = useRef(false);
+  const xrFrameCountRef = useRef(0);
+  const hitFrameCountRef = useRef(0);
+  const lastDiagEmitRef = useRef(0);
+  const hadFirstFrameRef = useRef(false);
+  const hadFirstHitRef = useRef(false);
   const { gl } = useThree();
+
+  const emitDiagnostics = (
+    info: ReticleFrameDiagnostics,
+    force = false,
+  ) => {
+    if (!onFrameDiagnostics) return;
+    const now = performance.now();
+    if (force || now - lastDiagEmitRef.current >= DIAG_THROTTLE_MS) {
+      lastDiagEmitRef.current = now;
+      onFrameDiagnostics(info);
+    }
+  };
 
   useFrame((_, __, xrFrame) => {
     const reticle = reticleRef.current;
@@ -56,9 +86,27 @@ export function WorldARReticle({
       return;
     }
 
+    if (xrFrame) {
+      xrFrameCountRef.current += 1;
+    }
+
     if (!hitTestSource || !xrFrame) {
       reticle.visible = false;
       latestHitPoseRef.current = null;
+      if (xrFrame && !hadFirstFrameRef.current) {
+        hadFirstFrameRef.current = true;
+        emitDiagnostics(
+          {
+            xrFrameCount: xrFrameCountRef.current,
+            hitFrameCount: hitFrameCountRef.current,
+            lastHitCount: 0,
+            reticleVisible: false,
+            reticlePos: null,
+            hasReferenceSpace: Boolean(gl.xr.getReferenceSpace()),
+          },
+          true,
+        );
+      }
       if (lastDetectedRef.current) {
         lastDetectedRef.current = false;
         onHitDetectedChange?.(false);
@@ -70,6 +118,19 @@ export function WorldARReticle({
     if (!referenceSpace) {
       reticle.visible = false;
       latestHitPoseRef.current = null;
+      emitDiagnostics(
+        {
+          xrFrameCount: xrFrameCountRef.current,
+          hitFrameCount: hitFrameCountRef.current,
+          lastHitCount: 0,
+          reticleVisible: false,
+          reticlePos: null,
+          hasReferenceSpace: false,
+          error: 'gl.xr.getReferenceSpace() returned null inside XRFrame.',
+        },
+        !hadFirstFrameRef.current,
+      );
+      hadFirstFrameRef.current = true;
       return;
     }
 
@@ -85,22 +146,54 @@ export function WorldARReticle({
     let hitTestResults: XRHitTestResult[] = [];
     try {
       hitTestResults = xrFrame.getHitTestResults(hitTestSource);
-    } catch {
+    } catch (err) {
       reticle.visible = false;
       latestHitPoseRef.current = null;
+      const errText =
+        err instanceof Error ? `${err.name}: ${err.message}` : String(err);
+      emitDiagnostics(
+        {
+          xrFrameCount: xrFrameCountRef.current,
+          hitFrameCount: hitFrameCountRef.current,
+          lastHitCount: 0,
+          reticleVisible: false,
+          reticlePos: null,
+          hasReferenceSpace: true,
+          error: `xrFrame.getHitTestResults failed: ${errText}`,
+        },
+        true,
+      );
       return;
     }
+
+    const firstFrame = !hadFirstFrameRef.current;
+    hadFirstFrameRef.current = true;
 
     if (hitTestResults.length > 0) {
       const hitResult = hitTestResults[0];
       let hitPose: XRPose | null | undefined = null;
       try {
         hitPose = hitResult.getPose(referenceSpace);
-      } catch {
+      } catch (err) {
         hitPose = null;
+        const errText =
+          err instanceof Error ? `${err.name}: ${err.message}` : String(err);
+        emitDiagnostics(
+          {
+            xrFrameCount: xrFrameCountRef.current,
+            hitFrameCount: hitFrameCountRef.current,
+            lastHitCount: hitTestResults.length,
+            reticleVisible: false,
+            reticlePos: null,
+            hasReferenceSpace: true,
+            error: `hitResult.getPose failed: ${errText}`,
+          },
+          true,
+        );
       }
 
       if (hitPose) {
+        hitFrameCountRef.current += 1;
         tempMatrix.fromArray(hitPose.transform.matrix);
         tempMatrix.decompose(tempPosition, tempQuaternion, tempScale);
 
@@ -108,8 +201,13 @@ export function WorldARReticle({
         reticle.position.copy(tempPosition);
         reticle.quaternion.copy(tempQuaternion);
 
+        const posTuple: Vec3Tuple = [
+          tempPosition.x,
+          tempPosition.y,
+          tempPosition.z,
+        ];
         const snapshot: HitPoseSnapshot = {
-          position: [tempPosition.x, tempPosition.y, tempPosition.z],
+          position: posTuple,
           quaternion: [
             tempQuaternion.x,
             tempQuaternion.y,
@@ -129,6 +227,20 @@ export function WorldARReticle({
           pending.callback(snapshot, xrFrame, referenceSpace);
         }
 
+        const firstHit = !hadFirstHitRef.current;
+        hadFirstHitRef.current = true;
+        emitDiagnostics(
+          {
+            xrFrameCount: xrFrameCountRef.current,
+            hitFrameCount: hitFrameCountRef.current,
+            lastHitCount: hitTestResults.length,
+            reticleVisible: true,
+            reticlePos: posTuple,
+            hasReferenceSpace: true,
+          },
+          firstFrame || firstHit,
+        );
+
         if (!lastDetectedRef.current) {
           lastDetectedRef.current = true;
           onHitDetectedChange?.(true);
@@ -139,6 +251,17 @@ export function WorldARReticle({
 
     reticle.visible = false;
     latestHitPoseRef.current = null;
+    emitDiagnostics(
+      {
+        xrFrameCount: xrFrameCountRef.current,
+        hitFrameCount: hitFrameCountRef.current,
+        lastHitCount: 0,
+        reticleVisible: false,
+        reticlePos: null,
+        hasReferenceSpace: true,
+      },
+      firstFrame,
+    );
     if (lastDetectedRef.current) {
       lastDetectedRef.current = false;
       onHitDetectedChange?.(false);

@@ -5,6 +5,13 @@ import {
   detectCapabilities,
 } from '../core/capabilities';
 import {
+  createInitialXRDiagnosticSteps,
+  updateXRDiagnosticStep,
+  type XRDiagnosticStep,
+  type XRDiagnosticStepId,
+  type XRDiagnosticStepStatus,
+} from '../core/xrDiagnostics';
+import {
   startWorldXRSession,
   type ActiveWorldXRHandle,
 } from '../core/xrSession';
@@ -26,8 +33,10 @@ import {
 import {
   WorldARControls,
   WorldARScene,
+  type AnchorPoseDiagnostics,
   type HitPoseSnapshot,
   type PendingPlacementRequest,
+  type ReticleFrameDiagnostics,
 } from '../modules/world-tracking';
 import { ARSceneCanvas } from '../rendering/ARSceneCanvas';
 import type {
@@ -43,6 +52,7 @@ import type {
 } from '../shared/types';
 import { CapabilityDebugPanel } from './CapabilityDebugPanel';
 import { ModeSelector } from './ModeSelector';
+import { XRDiagnosticsPanel } from './XRDiagnosticsPanel';
 
 const INITIAL_CAPABILITIES: CapabilityReport = {
   isSecureContext: false,
@@ -140,6 +150,10 @@ export function App() {
   const [xrAnchors, setXrAnchors] = useState<PlacedModelInstance[]>([]);
   const [selectedAnchorId, setSelectedAnchorId] = useState<string | null>(null);
   const [worldPlacementFeedback, setWorldPlacementFeedback] = useState('');
+  const [xrDiagnosticSteps, setXrDiagnosticSteps] = useState<
+    XRDiagnosticStep[]
+  >(createInitialXRDiagnosticSteps);
+  const [isXRTraceOpen, setIsXRTraceOpen] = useState(false);
   const [fallbackModels, setFallbackModels] = useState<PlacedModelInstance[]>(
     [],
   );
@@ -206,9 +220,49 @@ export function App() {
     return customModelsRef.current.find((m) => m.id === assetId)?.objectUrl;
   }, []);
 
+  const reportXRStep = useCallback(
+    (
+      id: XRDiagnosticStepId,
+      status: XRDiagnosticStepStatus,
+      detail: string,
+      error?: string,
+    ) => {
+      setXrDiagnosticSteps((prev) =>
+        updateXRDiagnosticStep(prev, id, status, detail, error),
+      );
+      if (status === 'fail') {
+        setIsXRTraceOpen(true);
+      }
+    },
+    [],
+  );
+
   const refreshCapabilities = useCallback(async () => {
     const report = await detectCapabilities();
     setCapabilities(report);
+    setXrDiagnosticSteps((prev) => {
+      let next = updateXRDiagnosticStep(
+        prev,
+        2,
+        report.hasNavigatorXR ? 'pass' : 'fail',
+        report.hasNavigatorXR
+          ? `navigator.xr present (${report.browserLabel})`
+          : `navigator.xr missing (${report.browserLabel})`,
+        report.hasNavigatorXR ? undefined : report.immersiveArDetail,
+      );
+      next = updateXRDiagnosticStep(
+        next,
+        3,
+        report.immersiveAr === 'supported' ? 'pass' : 'fail',
+        report.immersiveAr === 'supported'
+          ? 'isSessionSupported("immersive-ar") = true'
+          : `immersive-ar=${report.immersiveAr}: ${report.immersiveArDetail}`,
+        report.immersiveAr === 'supported'
+          ? undefined
+          : report.immersiveArDetail,
+      );
+      return next;
+    });
   }, []);
 
   useEffect(() => {
@@ -489,15 +543,12 @@ export function App() {
         anchorId: createdAnchor ? instanceId : undefined,
         createdAt: Date.now(),
       };
-      setXrAnchors((prev) => {
-        const next = [...prev, anchorInstance];
-        setWorldPlacementFeedback(
-          createdAnchor
-            ? `Object #${next.length} anchored to surface (XRAnchor active).`
-            : `Object #${next.length} placed via hit-test pose.`,
-        );
-        return next;
-      });
+      setXrAnchors((prev) => [...prev, anchorInstance]);
+      setWorldPlacementFeedback(
+        createdAnchor
+          ? `Object anchored to surface (XRAnchor active).`
+          : `Object placed via hit-test pose (no XRAnchor).`,
+      );
       setSelectedAnchorId(anchorInstance.id);
     },
     [resolveCustomModelUrl],
@@ -505,8 +556,18 @@ export function App() {
 
   const handlePlaceAtReticle = useCallback(() => {
     if (!latestHitPoseRef.current) {
+      reportXRStep(
+        14,
+        'fail',
+        'Placement triggered with no active hit-test pose (reticle not locked on surface).',
+      );
       return;
     }
+    reportXRStep(
+      14,
+      'running',
+      'Placement tap received — queuing anchor creation for next active XRFrame...',
+    );
     // Queue onto the next active XRFrame inside WorldARReticle (with TTL expiry)
     // so anchor creation runs while the XRHitTestResult's frame is active.
     pendingPlacementRef.current = {
@@ -515,16 +576,112 @@ export function App() {
         void placeAtLiveXRFrame(livePose, xrFrame, referenceSpace);
       },
     };
-  }, [placeAtLiveXRFrame]);
+  }, [placeAtLiveXRFrame, reportXRStep]);
+
+  const handleReticleFrameDiagnostics = useCallback(
+    (info: ReticleFrameDiagnostics) => {
+      reportXRStep(
+        11,
+        info.xrFrameCount > 0 ? 'pass' : 'running',
+        `Received ${info.xrFrameCount} XRFrame(s) | refSpace=${info.hasReferenceSpace ? 'ready' : 'null'}`,
+        info.hasReferenceSpace ? undefined : info.error,
+      );
+
+      if (info.error) {
+        reportXRStep(12, 'fail', info.error, info.error);
+        reportXRStep(13, 'fail', 'Reticle hidden due to hit-test error', info.error);
+        return;
+      }
+
+      reportXRStep(
+        12,
+        info.hitFrameCount > 0 ? 'pass' : 'running',
+        info.hitFrameCount > 0
+          ? `Hit-test results received on ${info.hitFrameCount} frame(s) (latest=${info.lastHitCount})`
+          : `0 hit-test results so far across ${info.xrFrameCount} frame(s) — pan slowly over textured surface`,
+      );
+
+      reportXRStep(
+        13,
+        info.reticleVisible ? 'pass' : 'running',
+        info.reticleVisible && info.reticlePos
+          ? `Reticle visible at [${info.reticlePos.map((n) => n.toFixed(2)).join(', ')}]`
+          : 'Reticle hidden (waiting for surface plane hit)',
+      );
+    },
+    [reportXRStep],
+  );
+
+  const handleAnchorPoseDiagnostics = useCallback(
+    (info: AnchorPoseDiagnostics) => {
+      if (info.error) {
+        reportXRStep(16, 'fail', info.error, info.error);
+        return;
+      }
+      reportXRStep(
+        16,
+        'pass',
+        `XRAnchor pose updated ${info.updateCount}x (${info.anchorId}) at [${info.position.map((n) => n.toFixed(2)).join(', ')}]`,
+      );
+    },
+    [reportXRStep],
+  );
+
+  const handleWorldObjectRendered = useCallback(
+    (count: number, assetIds: string[]) => {
+      reportXRStep(
+        17,
+        'pass',
+        `${count} 3D object(s) mounted in WebXR scene (${assetIds.join(', ')})`,
+      );
+    },
+    [reportXRStep],
+  );
 
   const handleStartWebXR = useCallback(
     async (purpose: WebXRSessionPurpose) => {
+      // Reset steps 4..17 for this fresh session attempt while keeping capability checks 2..3
+      setXrDiagnosticSteps((prev) => {
+        const fresh = createInitialXRDiagnosticSteps();
+        const step2 = prev.find((s) => s.id === 2);
+        const step3 = prev.find((s) => s.id === 3);
+        let next = fresh.map((step) => {
+          if (step.id === 2 && step2) return step2;
+          if (step.id === 3 && step3) return step3;
+          return step;
+        });
+        next = updateXRDiagnosticStep(
+          next,
+          1,
+          'pass',
+          `Clicked Start WebXR (${purpose})`,
+        );
+        return next;
+      });
+      if (purpose === 'world-ar') {
+        setIsXRTraceOpen(true);
+      }
+
       const gl = glRef.current;
       if (!gl) {
+        const msg = 'WebGL renderer is not ready yet.';
+        reportXRStep(9, 'fail', msg, msg);
         setXrSessionState('error');
-        setXrSessionMessage('WebGL renderer is not ready yet.');
+        setXrSessionMessage(msg);
         return;
       }
+
+      const handleContextLost = () => {
+        reportXRStep(
+          9,
+          'fail',
+          'WebGL context lost (webglcontextlost) during WebXR session.',
+          'WebGL context lost (webglcontextlost) during WebXR session.',
+        );
+      };
+      gl.domElement?.addEventListener?.('webglcontextlost', handleContextLost, {
+        once: true,
+      });
 
       setXrSessionPurpose(purpose);
       xrPurposeRef.current = purpose;
@@ -564,10 +721,15 @@ export function App() {
             environmentBlendMode: blendMode,
           }));
         },
+        onDiagnosticStep: reportXRStep,
         onSelect: () => {
           handlePlaceAtReticle();
         },
         onEnded: () => {
+          gl.domElement?.removeEventListener?.(
+            'webglcontextlost',
+            handleContextLost,
+          );
           xrHandleRef.current = null;
           pendingPlacementRef.current = null;
           setHitTestSource(null);
@@ -596,7 +758,7 @@ export function App() {
         setHitTestSource(null);
       }
     },
-    [handlePlaceAtReticle],
+    [handlePlaceAtReticle, reportXRStep],
   );
 
   const handleExitWebXR = useCallback(async () => {
@@ -848,6 +1010,14 @@ export function App() {
   const persistentAnchorCount = xrAnchors.filter(
     (a) => a.source === 'webxr-anchor',
   ).length;
+  const xrTracePassedCount = xrDiagnosticSteps.filter(
+    (s) => s.status === 'pass',
+  ).length;
+  const firstFailedXRStep =
+    xrDiagnosticSteps.find((s) => s.status === 'fail' && s.id >= 4) ?? null;
+  const xrTraceFailedSummary = firstFailedXRStep
+    ? `Step ${firstFailedXRStep.id} (${firstFailedXRStep.label}) failed: ${firstFailedXRStep.error ?? firstFailedXRStep.detail}`
+    : null;
 
   const isCameraFeedActive =
     mode === 'object-tracking' &&
@@ -903,6 +1073,9 @@ export function App() {
             onSelectAnchor={setSelectedAnchorId}
             onFallbackPlaceAtPoint={handleFallbackPlaceAtPoint}
             onHitDetectedChange={setHitDetected}
+            onFrameDiagnostics={handleReticleFrameDiagnostics}
+            onAnchorPoseDiagnostics={handleAnchorPoseDiagnostics}
+            onObjectRendered={handleWorldObjectRendered}
           />
         )}
 
@@ -962,6 +1135,19 @@ export function App() {
           onTestCamera={() => void handleTestCamera()}
         />
 
+        {mode === 'world-ar' && (
+          <XRDiagnosticsPanel
+            isOpen={isXRTraceOpen}
+            steps={xrDiagnosticSteps}
+            origin={capabilities.origin}
+            browserLabel={capabilities.browserLabel}
+            userAgent={capabilities.userAgent}
+            mode={mode}
+            sessionState={xrSessionState}
+            onToggle={() => setIsXRTraceOpen((prev) => !prev)}
+          />
+        )}
+
         {mode === 'model-ar' && (
           <ModelARControls
             capabilities={capabilities}
@@ -1009,8 +1195,12 @@ export function App() {
             xrAnchorCount={xrAnchors.length}
             persistentAnchorCount={persistentAnchorCount}
             fallbackCount={fallbackModels.length}
+            xrTraceOpen={isXRTraceOpen}
+            xrTracePassedCount={xrTracePassedCount}
+            xrTraceFailedSummary={xrTraceFailedSummary}
             onSelectAsset={setWorldAssetId}
             onSelectAnchor={setSelectedAnchorId}
+            onToggleXRTrace={() => setIsXRTraceOpen((prev) => !prev)}
             onStartWebXR={() => void handleStartWebXR('world-ar')}
             onExitWebXR={() => void handleExitWebXR()}
             onPlaceAtReticle={handlePlaceAtReticle}
