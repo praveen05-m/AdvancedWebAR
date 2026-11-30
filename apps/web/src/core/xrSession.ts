@@ -12,6 +12,7 @@ export interface ActiveWorldXRHandle {
   hitTestSource: XRHitTestSource | null;
   anchorsSupported: boolean;
   domOverlaySupported: boolean;
+  environmentBlendMode: 'unknown' | 'opaque' | 'additive' | 'alpha-blend';
   anchors: Map<string, XRAnchor>;
   createPersistentAnchor: (
     anchorId: string,
@@ -28,11 +29,15 @@ export interface ActiveWorldXRHandle {
 export interface StartWorldXROptions {
   purpose: WebXRSessionPurpose;
   gl: THREE.WebGLRenderer;
+  scene?: THREE.Scene | null;
   overlayRoot: HTMLElement | null;
   onSessionStateChange: (state: WebXRSessionState, message?: string) => void;
   onHitTestStatusChange: (status: HitTestSupportStatus) => void;
   onAnchorStatusChange?: (status: AnchorSupportStatus) => void;
   onDomOverlayStatusChange?: (status: 'confirmed' | 'unsupported') => void;
+  onBlendModeChange?: (
+    mode: 'unknown' | 'opaque' | 'additive' | 'alpha-blend',
+  ) => void;
   onSelect: () => void;
   onEnded: () => void;
 }
@@ -40,7 +45,26 @@ export interface StartWorldXROptions {
 type XRSessionWithFeatures = XRSession & {
   enabledFeatures?: string[];
   domOverlayState?: { type?: string };
+  environmentBlendMode?: 'opaque' | 'additive' | 'alpha-blend';
 };
+
+function formatXRError(error: unknown, fallback: string): string {
+  if (error instanceof DOMException || error instanceof Error) {
+    const name = error.name || 'Error';
+    const msg = error.message || fallback;
+    if (name === 'NotSupportedError') {
+      return `WebXR NotSupportedError: ${msg}. Verify you are using Google Chrome on an ARCore-supported Android device with "Google Play Services for AR" installed/updated.`;
+    }
+    if (name === 'SecurityError') {
+      return `WebXR SecurityError: ${msg}. Ensure this page is opened directly over HTTPS in Chrome (not inside an embedded WebView) and tap the AR button directly.`;
+    }
+    if (name === 'NotAllowedError') {
+      return `WebXR NotAllowedError: ${msg}. Allow Camera & AR permissions for this site in Chrome Site Settings and try again.`;
+    }
+    return `${name}: ${msg}`;
+  }
+  return fallback;
+}
 
 export async function startWorldXRSession(
   options: StartWorldXROptions,
@@ -48,11 +72,13 @@ export async function startWorldXRSession(
   const {
     purpose,
     gl,
+    scene,
     overlayRoot,
     onSessionStateChange,
     onHitTestStatusChange,
     onAnchorStatusChange,
     onDomOverlayStatusChange,
+    onBlendModeChange,
     onSelect,
     onEnded,
   } = options;
@@ -70,39 +96,31 @@ export async function startWorldXRSession(
   if (!navigator.xr) {
     onSessionStateChange(
       'error',
-      'WebXR (navigator.xr) is not available in this browser.',
+      'WebXR (navigator.xr) is not available in this browser. Open this HTTPS link in Google Chrome on Android.',
     );
     onHitTestStatusChange('unsupported');
     onAnchorStatusChange?.('unsupported');
     return null;
   }
 
-  onSessionStateChange('requesting', 'Checking immersive-ar availability...');
+  // Call requestSession() IMMEDIATELY inside the user gesture without awaiting
+  // isSessionSupported() first — awaiting another async IPC call beforehand can
+  // expire transient user activation on Android Chrome and throw SecurityError.
+  onSessionStateChange('requesting', 'Requesting WebXR immersive-ar camera session...');
 
-  let supported = false;
-  try {
-    supported = await navigator.xr.isSessionSupported('immersive-ar');
-  } catch {
-    supported = false;
-  }
-
-  if (!supported) {
-    onSessionStateChange(
-      'error',
-      'WebXR immersive-ar is not supported on this browser/device.',
-    );
-    onHitTestStatusChange('unsupported');
-    onAnchorStatusChange?.('unsupported');
-    return null;
-  }
-
-  const optionalFeatures: string[] = ['hit-test', 'anchors'];
+  // Keep all extended capabilities in optionalFeatures (no rigid requiredFeatures)
+  // so Android Chrome never rejects session creation over a single optional feature.
+  const optionalFeatures: string[] = [
+    'local',
+    'local-floor',
+    'hit-test',
+    'anchors',
+  ];
   if (overlayRoot) {
     optionalFeatures.push('dom-overlay');
   }
 
   const sessionInit: XRSessionInit = {
-    requiredFeatures: ['local'],
     optionalFeatures,
     ...(overlayRoot ? { domOverlay: { root: overlayRoot } } : {}),
   };
@@ -111,23 +129,76 @@ export async function startWorldXRSession(
   try {
     session = await navigator.xr.requestSession('immersive-ar', sessionInit);
   } catch (error) {
-    const message =
-      error instanceof Error
-        ? error.message
-        : 'Unable to start WebXR immersive-ar session.';
+    const message = formatXRError(
+      error,
+      'Unable to start WebXR immersive-ar session.',
+    );
     onSessionStateChange('error', message);
+    if (error instanceof DOMException && error.name === 'NotSupportedError') {
+      onHitTestStatusChange('unsupported');
+      onAnchorStatusChange?.('unsupported');
+    }
     return null;
   }
 
+  // Clear Three.js scene background and renderer alpha BEFORE attaching the XR
+  // session so the first WebXR frame never paints an opaque color over the camera feed.
   const previousClearAlpha = gl.getClearAlpha();
+  const previousBackground = scene ? scene.background : null;
+  if (scene) {
+    scene.background = null;
+  }
   gl.xr.enabled = true;
-  gl.xr.setReferenceSpaceType('local');
+  gl.setClearColor?.(0x000000, 0);
   gl.setClearAlpha(0);
 
-  await gl.xr.setSession(session);
+  // Attach XRSession to Three.js WebXRManager with reference-space fallback
+  // ('local' -> 'local-floor' -> 'viewer') so Android devices never hang on a
+  // single reference space type.
+  const refSpaceOrder: XRReferenceSpaceType[] = [
+    'local',
+    'local-floor',
+    'viewer',
+  ];
+  let sessionAttached = false;
+  let attachError: unknown = null;
+
+  for (const refSpaceType of refSpaceOrder) {
+    try {
+      gl.xr.setReferenceSpaceType(refSpaceType);
+      await gl.xr.setSession(session);
+      sessionAttached = true;
+      break;
+    } catch (err) {
+      attachError = err;
+    }
+  }
+
+  if (!sessionAttached) {
+    if (scene) {
+      scene.background = previousBackground;
+    }
+    gl.setClearAlpha(previousClearAlpha);
+    try {
+      await session.end();
+    } catch {
+      // Ignore secondary cleanup errors.
+    }
+    onSessionStateChange(
+      'error',
+      formatXRError(
+        attachError,
+        'WebXR session opened, but attaching the Three.js WebGL2 renderer failed.',
+      ),
+    );
+    return null;
+  }
 
   const extendedSession = session as XRSessionWithFeatures;
   const enabledFeatures = extendedSession.enabledFeatures ?? [];
+  const environmentBlendMode = extendedSession.environmentBlendMode ?? 'unknown';
+  onBlendModeChange?.(environmentBlendMode);
+
   const domOverlaySupported = Boolean(
     extendedSession.domOverlayState || enabledFeatures.includes('dom-overlay'),
   );
@@ -276,7 +347,11 @@ export async function startWorldXRSession(
     overlayRoot?.removeEventListener('beforexrselect', handleBeforeXRSelect);
     session.removeEventListener('select', handleSelect);
     session.removeEventListener('end', handleEnd);
+    if (scene) {
+      scene.background = previousBackground;
+    }
     gl.setClearAlpha(previousClearAlpha);
+    onBlendModeChange?.('unknown');
     onSessionStateChange('idle');
     onEnded();
   };
@@ -298,6 +373,7 @@ export async function startWorldXRSession(
     hitTestSource,
     anchorsSupported,
     domOverlaySupported,
+    environmentBlendMode,
     anchors,
     createPersistentAnchor,
     deleteAnchor,

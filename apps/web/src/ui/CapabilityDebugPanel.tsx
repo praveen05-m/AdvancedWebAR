@@ -124,6 +124,11 @@ export function CapabilityDebugPanel({
         </div>
 
         <div className="debug-row">
+          <dt>Browser</dt>
+          <dd className="tone-info">{capabilities.browserLabel}</dd>
+        </div>
+
+        <div className="debug-row">
           <dt>Secure Context</dt>
           <dd className={capabilities.isSecureContext ? 'tone-ok' : 'tone-warn'}>
             {capabilities.isSecureContext
@@ -163,6 +168,13 @@ export function CapabilityDebugPanel({
           <dd className={`tone-${anchorsInfo.tone}`}>{anchorsInfo.label}</dd>
         </div>
 
+        {capabilities.environmentBlendMode !== 'unknown' && (
+          <div className="debug-row">
+            <dt>XR Blend Mode</dt>
+            <dd className="tone-ok">{capabilities.environmentBlendMode}</dd>
+          </div>
+        )}
+
         <div className="debug-row">
           <dt>Camera Permission</dt>
           <dd className={`tone-${formatCameraTone(capabilities.cameraPermission)}`}>
@@ -182,6 +194,7 @@ export function CapabilityDebugPanel({
         )}
       </dl>
 
+      <p className="debug-note">{capabilities.immersiveArDetail}</p>
       <p className="debug-note">{capabilities.cameraDetail}</p>
       <p className="debug-meta">
         Origin: <code>{capabilities.origin}</code>

@@ -1,6 +1,7 @@
-import { useState, type MutableRefObject } from 'react';
+import { useRef, useState, type MutableRefObject } from 'react';
 import { Grid, OrbitControls } from '@react-three/drei';
-import type { ThreeEvent } from '@react-three/fiber';
+import { useFrame, useThree, type ThreeEvent } from '@react-three/fiber';
+import * as THREE from 'three';
 import { ModelRenderer } from '../../rendering/ModelRenderer';
 import { SceneLighting } from '../../rendering/SceneLighting';
 import type {
@@ -17,6 +18,7 @@ import {
 export interface ModelARSceneProps {
   isWebXRActive: boolean;
   hitTestSource: XRHitTestSource | null;
+  anchorsMapRef: MutableRefObject<Map<string, XRAnchor>>;
   latestHitPoseRef: MutableRefObject<HitPoseSnapshot | null>;
   pendingPlacementRef: MutableRefObject<FramePlacementCallback | null>;
   models: PlacedModelInstance[];
@@ -28,16 +30,80 @@ export interface ModelARSceneProps {
   onHitDetectedChange?: (detected: boolean) => void;
 }
 
+const modelAnchorMatrix = new THREE.Matrix4();
+const modelAnchorPos = new THREE.Vector3();
+const modelAnchorQuat = new THREE.Quaternion();
+const modelAnchorScale = new THREE.Vector3();
+
+function ModelXRAnchoredNode({
+  item,
+  anchorsMapRef,
+  selected,
+  autoSpin,
+  onSelect,
+}: {
+  item: PlacedModelInstance;
+  anchorsMapRef: MutableRefObject<Map<string, XRAnchor>>;
+  selected: boolean;
+  autoSpin: boolean;
+  onSelect: () => void;
+}) {
+  const groupRef = useRef<THREE.Group>(null);
+  const { gl } = useThree();
+
+  useFrame((_, __, xrFrame) => {
+    if (!xrFrame || !item.anchorId || !groupRef.current) {
+      return;
+    }
+    const xrAnchor = anchorsMapRef.current.get(item.anchorId);
+    const referenceSpace = gl.xr.getReferenceSpace();
+    if (!xrAnchor || !referenceSpace) {
+      return;
+    }
+    const pose = xrFrame.getPose(xrAnchor.anchorSpace, referenceSpace);
+    if (pose) {
+      modelAnchorMatrix.fromArray(pose.transform.matrix);
+      modelAnchorMatrix.decompose(
+        modelAnchorPos,
+        modelAnchorQuat,
+        modelAnchorScale,
+      );
+      groupRef.current.position.copy(modelAnchorPos);
+      groupRef.current.quaternion.copy(modelAnchorQuat);
+    }
+  });
+
+  return (
+    <group
+      ref={groupRef}
+      position={item.position}
+      quaternion={item.quaternion}
+    >
+      <ModelRenderer
+        assetId={item.assetId}
+        customModelUrl={item.customModelUrl}
+        position={[0, 0, 0]}
+        rotationY={item.rotationY}
+        scale={item.scale}
+        selected={selected}
+        autoSpin={autoSpin}
+        onSelect={onSelect}
+      />
+    </group>
+  );
+}
+
 /**
  * Model AR Scene:
  * - When WebXR immersive-ar is active: renders placed 3D models over the real camera feed
- *   with live hit-test reticle placement.
+ *   with live hit-test reticle placement and persistent XRAnchor tracking when supported.
  * - When WebXR is inactive/unsupported: renders a clearly labeled Non-AR 3D Preview Stage
  *   with OrbitControls for inspecting, placing, scaling, and rotating 3D models.
  */
 export function ModelARScene({
   isWebXRActive,
   hitTestSource,
+  anchorsMapRef,
   latestHitPoseRef,
   pendingPlacementRef,
   models,
@@ -61,22 +127,14 @@ export function ModelARScene({
           onHitDetectedChange={onHitDetectedChange}
         />
         {models.map((item) => (
-          <group
+          <ModelXRAnchoredNode
             key={item.id}
-            position={item.position}
-            quaternion={item.quaternion}
-          >
-            <ModelRenderer
-              assetId={item.assetId}
-              customModelUrl={item.customModelUrl}
-              position={[0, 0, 0]}
-              rotationY={item.rotationY}
-              scale={item.scale}
-              selected={item.id === selectedModelId}
-              autoSpin={autoSpin && item.id === selectedModelId}
-              onSelect={() => onSelectModel(item.id)}
-            />
-          </group>
+            item={item}
+            anchorsMapRef={anchorsMapRef}
+            selected={item.id === selectedModelId}
+            autoSpin={autoSpin && item.id === selectedModelId}
+            onSelect={() => onSelectModel(item.id)}
+          />
         ))}
       </>
     );

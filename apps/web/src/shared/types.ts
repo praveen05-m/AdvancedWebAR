@@ -85,14 +85,19 @@ export interface CapabilityReport {
   hasWebGL2: boolean;
   hasNavigatorXR: boolean;
   immersiveAr: SupportStatus;
+  immersiveArDetail: string;
   hitTestApiAvailable: boolean;
   hitTestStatus: HitTestSupportStatus;
   anchorsApiAvailable: boolean;
   anchorsStatus: AnchorSupportStatus;
   domOverlayStatus: 'unknown' | 'confirmed' | 'unsupported';
+  environmentBlendMode: 'unknown' | 'opaque' | 'additive' | 'alpha-blend';
   cameraPermission: CameraPermissionState;
   cameraDetail: string;
   isMobileDevice: boolean;
+  isAndroid: boolean;
+  isAndroidChrome: boolean;
+  browserLabel: string;
   userAgent: string;
   checkedAt: string;
 }

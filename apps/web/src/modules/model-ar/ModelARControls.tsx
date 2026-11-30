@@ -59,6 +59,12 @@ export function ModelARControls({
     sessionState === 'active-hit-test' || sessionState === 'active-no-hit-test';
   const canStartWebXR =
     capabilities.isSecureContext && capabilities.immersiveAr === 'supported';
+  const canProbeWebXR =
+    !canStartWebXR &&
+    capabilities.isSecureContext &&
+    capabilities.hasNavigatorXR &&
+    capabilities.isAndroid &&
+    capabilities.immersiveAr === 'unsupported';
 
   const rotationDeg = selectedModel
     ? Math.round(((selectedModel.rotationY * 180) / Math.PI + 360) % 360)
@@ -81,11 +87,11 @@ export function ModelARControls({
             {isWebXRActive
               ? hitDetected
                 ? 'Surface detected. Tap screen or "Place at Reticle" to place the selected 3D model in real camera AR.'
-                : 'Move your phone over a textured surface to detect placement height...'
+                : 'Move your phone slowly over a textured flat surface to detect placement height...'
               : canStartWebXR
-                ? 'Previewing on a non-AR R3F stage. Tap "Place in Camera AR" to switch to real WebXR camera placement.'
+                ? 'WebXR camera AR is ready. Tap "Place in Camera AR (WebXR)" to open the real phone camera.'
                 : interactionMode === 'place'
-                  ? 'WebXR camera AR is unsupported on this browser. Testing 3D placement, scaling, rotation, and .GLB loading on a non-AR R3F preview stage.'
+                  ? `${capabilities.immersiveArDetail} Testing 3D placement, scaling, rotation, and .GLB loading on the non-AR R3F preview stage.`
                   : 'Drag to orbit, pinch to zoom, and tap any model on the non-AR preview stage to transform it.'}
           </p>
         </div>
@@ -144,6 +150,13 @@ export function ModelARControls({
             )}
             <button
               type="button"
+              className="btn-ghost"
+              onClick={onOpenCustomAssets}
+            >
+              Upload .GLB
+            </button>
+            <button
+              type="button"
               className="btn-danger-sm"
               onClick={onExitCameraModelAR}
             >
@@ -162,6 +175,19 @@ export function ModelARControls({
                 {sessionState === 'requesting'
                   ? 'Starting AR...'
                   : 'Place in Camera AR (WebXR)'}
+              </button>
+            )}
+
+            {canProbeWebXR && (
+              <button
+                type="button"
+                className="btn-ghost"
+                disabled={sessionState === 'requesting'}
+                onClick={onStartCameraModelAR}
+              >
+                {sessionState === 'requesting'
+                  ? 'Requesting WebXR...'
+                  : 'Try WebXR Camera AR'}
               </button>
             )}
 

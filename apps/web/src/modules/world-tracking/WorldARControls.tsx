@@ -56,6 +56,12 @@ export function WorldARControls({
     sessionState === 'active-hit-test' || sessionState === 'active-no-hit-test';
   const canStartWebXR =
     capabilities.isSecureContext && capabilities.immersiveAr === 'supported';
+  const canProbeWebXR =
+    !canStartWebXR &&
+    capabilities.isSecureContext &&
+    capabilities.hasNavigatorXR &&
+    capabilities.isAndroid &&
+    capabilities.immersiveAr === 'unsupported';
 
   const anchorRotationDeg = selectedAnchor
     ? Math.round(((selectedAnchor.rotationY * 180) / Math.PI + 360) % 360)
@@ -198,9 +204,7 @@ export function WorldARControls({
               <p className="dock-hint">
                 {canStartWebXR
                   ? 'This device reports WebXR immersive-ar support. Start a real WebXR session to probe live hit-test surface detection and persistent XRAnchors.'
-                  : capabilities.immersiveAr === 'insecure-context'
-                    ? 'Opened over plain HTTP. Mobile browsers disable WebXR and camera access unless the site is served over HTTPS. Showing a virtual ground-plane demo below.'
-                    : 'This browser/device does not support WebXR immersive-ar (e.g., desktop browsers or iOS Safari). Showing a clearly labeled virtual ground-plane demo — not real World AR.'}
+                  : `${capabilities.immersiveArDetail} Showing a clearly labeled virtual ground-plane demo below — not real World AR.`}
               </p>
             </div>
             <span className="count-pill">{fallbackCount} demo</span>
@@ -251,6 +255,17 @@ export function WorldARControls({
                 {sessionState === 'requesting'
                   ? 'Starting WebXR...'
                   : 'Start Real WebXR World AR'}
+              </button>
+            ) : canProbeWebXR ? (
+              <button
+                type="button"
+                className="btn-ghost"
+                disabled={sessionState === 'requesting'}
+                onClick={onStartWebXR}
+              >
+                {sessionState === 'requesting'
+                  ? 'Requesting WebXR...'
+                  : 'Try WebXR World AR (Diagnostics)'}
               </button>
             ) : (
               <button type="button" className="btn-disabled" disabled>

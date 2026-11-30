@@ -25,6 +25,95 @@ function detectMobileDevice(ua: string): boolean {
   return /Android|iPhone|iPad|iPod|Mobile|Quest|Oculus/i.test(ua);
 }
 
+function detectBrowserEnvironment(ua: string): {
+  isAndroid: boolean;
+  isAndroidChrome: boolean;
+  browserLabel: string;
+} {
+  const isAndroid = /Android/i.test(ua);
+  const isIOS = /iPhone|iPad|iPod/i.test(ua);
+  const isWebView =
+    /;\s*wv\)|FBAN|FBAV|Instagram|Line\/|MicroMessenger|WhatsApp|Twitter/i.test(
+      ua,
+    );
+  const isSamsung = /SamsungBrowser/i.test(ua);
+  const isFirefox = /Firefox|FxiOS/i.test(ua);
+  const isEdge = /EdgA|Edg\//i.test(ua);
+  const isOpera = /OPR\//i.test(ua);
+  const isMiBrowser = /MiuiBrowser|XiaoMi/i.test(ua);
+  const isChrome =
+    /Chrome\//i.test(ua) &&
+    !isWebView &&
+    !isSamsung &&
+    !isEdge &&
+    !isOpera &&
+    !isMiBrowser;
+
+  if (isAndroid) {
+    if (isWebView) {
+      return {
+        isAndroid: true,
+        isAndroidChrome: false,
+        browserLabel: 'Android In-App WebView (Open in Chrome for WebXR)',
+      };
+    }
+    if (isSamsung) {
+      return {
+        isAndroid: true,
+        isAndroidChrome: false,
+        browserLabel: 'Samsung Internet (Android)',
+      };
+    }
+    if (isFirefox) {
+      return {
+        isAndroid: true,
+        isAndroidChrome: false,
+        browserLabel: 'Firefox for Android (No WebXR AR)',
+      };
+    }
+    if (isMiBrowser) {
+      return {
+        isAndroid: true,
+        isAndroidChrome: false,
+        browserLabel: 'Mi Browser (Open in Chrome for WebXR)',
+      };
+    }
+    if (isEdge) {
+      return {
+        isAndroid: true,
+        isAndroidChrome: false,
+        browserLabel: 'Microsoft Edge (Android)',
+      };
+    }
+    if (isChrome) {
+      return {
+        isAndroid: true,
+        isAndroidChrome: true,
+        browserLabel: 'Chrome (Android)',
+      };
+    }
+    return {
+      isAndroid: true,
+      isAndroidChrome: false,
+      browserLabel: 'Android Browser',
+    };
+  }
+
+  if (isIOS) {
+    return {
+      isAndroid: false,
+      isAndroidChrome: false,
+      browserLabel: 'iOS Safari / WebKit (WebXR unsupported by iOS)',
+    };
+  }
+
+  return {
+    isAndroid: false,
+    isAndroidChrome: false,
+    browserLabel: 'Desktop Browser',
+  };
+}
+
 function hasHitTestPrototypeMethod(): boolean {
   return (
     typeof XRSession !== 'undefined' &&
@@ -93,17 +182,23 @@ export async function detectCapabilities(): Promise<CapabilityReport> {
   const origin = window.location.origin;
   const userAgent = navigator.userAgent;
   const isMobileDevice = detectMobileDevice(userAgent);
+  const { isAndroid, isAndroidChrome, browserLabel } =
+    detectBrowserEnvironment(userAgent);
   const hasWebGL2 = detectWebGL2();
   const hasNavigatorXR = 'xr' in navigator && Boolean(navigator.xr);
   const hitTestApiAvailable = hasHitTestPrototypeMethod();
   const anchorsApiAvailable = hasAnchorsPrototypeMethod();
 
   let immersiveAr: SupportStatus = 'unsupported';
+  let immersiveArDetail =
+    'WebXR immersive-ar is unavailable in this browser.';
   let hitTestStatus: HitTestSupportStatus = 'unsupported';
   let anchorsStatus: AnchorSupportStatus = 'unsupported';
 
   if (!isSecureContext) {
     immersiveAr = 'insecure-context';
+    immersiveArDetail =
+      'WebXR requires HTTPS. Open the deployed Vercel HTTPS URL.';
     hitTestStatus = 'insecure-context';
     anchorsStatus = 'insecure-context';
   } else if (hasNavigatorXR && navigator.xr) {
@@ -111,6 +206,8 @@ export async function detectCapabilities(): Promise<CapabilityReport> {
       const supported = await navigator.xr.isSessionSupported('immersive-ar');
       immersiveAr = supported ? 'supported' : 'unsupported';
       if (supported) {
+        immersiveArDetail =
+          'WebXR immersive-ar is supported by this browser and device.';
         hitTestStatus = hitTestApiAvailable
           ? 'api-available-unverified'
           : 'unsupported';
@@ -118,14 +215,26 @@ export async function detectCapabilities(): Promise<CapabilityReport> {
           ? 'api-available-unverified'
           : 'unsupported';
       } else {
+        immersiveArDetail = isAndroid
+          ? isAndroidChrome
+            ? 'navigator.xr is present, but Chrome reported immersive-ar unsupported. Install/update "Google Play Services for AR" (ARCore) from Play Store — or this phone model is not ARCore-certified.'
+            : `Detected ${browserLabel}. Open this link directly in Google Chrome on an ARCore-supported Android phone for WebXR AR.`
+          : 'navigator.xr is present, but this desktop/non-ARCore browser does not support immersive-ar camera sessions.';
         hitTestStatus = 'unsupported';
         anchorsStatus = 'unsupported';
       }
-    } catch {
+    } catch (error) {
+      const errMsg =
+        error instanceof Error ? `${error.name}: ${error.message}` : String(error);
       immersiveAr = 'unsupported';
+      immersiveArDetail = `isSessionSupported("immersive-ar") threw ${errMsg}.`;
       hitTestStatus = 'unsupported';
       anchorsStatus = 'unsupported';
     }
+  } else {
+    immersiveArDetail = isAndroid
+      ? `navigator.xr is missing in ${browserLabel}. Open this HTTPS URL in Google Chrome on Android.`
+      : 'navigator.xr is not exposed by this browser (iOS Safari / Firefox / WebKit do not support WebXR immersive-ar).';
   }
 
   const cameraResult = await queryCameraPermission(isSecureContext);
@@ -136,14 +245,19 @@ export async function detectCapabilities(): Promise<CapabilityReport> {
     hasWebGL2,
     hasNavigatorXR,
     immersiveAr,
+    immersiveArDetail,
     hitTestApiAvailable,
     hitTestStatus,
     anchorsApiAvailable,
     anchorsStatus,
     domOverlayStatus: 'unknown',
+    environmentBlendMode: 'unknown',
     cameraPermission: cameraResult.state,
     cameraDetail: cameraResult.detail,
     isMobileDevice,
+    isAndroid,
+    isAndroidChrome,
+    browserLabel,
     userAgent,
     checkedAt: new Date().toLocaleTimeString(),
   };

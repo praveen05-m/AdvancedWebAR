@@ -50,14 +50,19 @@ const INITIAL_CAPABILITIES: CapabilityReport = {
   hasWebGL2: false,
   hasNavigatorXR: false,
   immersiveAr: 'checking',
+  immersiveArDetail: 'Checking WebXR immersive-ar support...',
   hitTestApiAvailable: false,
   hitTestStatus: 'checking',
   anchorsApiAvailable: false,
   anchorsStatus: 'checking',
   domOverlayStatus: 'unknown',
+  environmentBlendMode: 'unknown',
   cameraPermission: 'checking',
   cameraDetail: 'Inspecting browser capabilities...',
   isMobileDevice: false,
+  isAndroid: false,
+  isAndroidChrome: false,
+  browserLabel: 'Detecting browser...',
   userAgent: '',
   checkedAt: '--:--:--',
 };
@@ -157,6 +162,7 @@ export function App() {
 
   // Shared renderer, WebXR, and camera tracking refs
   const glRef = useRef<THREE.WebGLRenderer | null>(null);
+  const sceneRef = useRef<THREE.Scene | null>(null);
   const overlayRootRef = useRef<HTMLDivElement | null>(null);
   const xrHandleRef = useRef<ActiveWorldXRHandle | null>(null);
   const anchorsMapRef = useRef<Map<string, XRAnchor>>(new Map());
@@ -280,6 +286,19 @@ export function App() {
     xrSessionState === 'active-hit-test' ||
     xrSessionState === 'active-no-hit-test';
 
+  // Ensure html, body, and #root are fully transparent during WebXR camera passthrough
+  useEffect(() => {
+    document.documentElement.classList.toggle(
+      'xr-session-active',
+      isWebXRActive,
+    );
+    document.body.classList.toggle('xr-session-active', isWebXRActive);
+    return () => {
+      document.documentElement.classList.remove('xr-session-active');
+      document.body.classList.remove('xr-session-active');
+    };
+  }, [isWebXRActive]);
+
   const handleTestCamera = useCallback(async () => {
     setIsCheckingCamera(true);
     try {
@@ -378,6 +397,7 @@ export function App() {
   const handleDeleteSelectedModel = useCallback(() => {
     if (!selectedModelId) return;
     if (isWebXRActive && xrSessionPurpose === 'model-ar') {
+      xrHandleRef.current?.deleteAnchor(selectedModelId);
       setXrModelInstances((prev) =>
         prev.filter((item) => item.id !== selectedModelId),
       );
@@ -409,8 +429,21 @@ export function App() {
 
       if (purpose === 'model-ar') {
         const assetId = modelAssetRef.current;
+        const instanceId = nextId('xr-model');
+        const createdAnchor = handle
+          ? await handle.createPersistentAnchor(
+              instanceId,
+              pose.hitResult,
+              xrFrame,
+              referenceSpace,
+              pose.poseTransform,
+            )
+          : null;
+        if (handle) {
+          anchorsMapRef.current = handle.anchors;
+        }
         const placed: PlacedModelInstance = {
-          id: nextId('xr-model'),
+          id: instanceId,
           assetId,
           customModelUrl: resolveCustomModelUrl(assetId),
           position: pose.position,
@@ -418,6 +451,7 @@ export function App() {
           quaternion: pose.quaternion,
           scale: 0.85,
           source: 'webxr-model-ar',
+          anchorId: createdAnchor ? instanceId : undefined,
           createdAt: Date.now(),
         };
         setXrModelInstances((prev) => [...prev, placed]);
@@ -486,6 +520,7 @@ export function App() {
       const handle = await startWorldXRSession({
         purpose,
         gl,
+        scene: sceneRef.current,
         overlayRoot: overlayRootRef.current,
         onSessionStateChange: (nextState, msg) => {
           setXrSessionState(nextState);
@@ -509,6 +544,12 @@ export function App() {
           setCapabilities((prev) => ({
             ...prev,
             domOverlayStatus: nextOverlayStatus,
+          }));
+        },
+        onBlendModeChange: (blendMode) => {
+          setCapabilities((prev) => ({
+            ...prev,
+            environmentBlendMode: blendMode,
           }));
         },
         onSelect: () => {
@@ -538,9 +579,8 @@ export function App() {
         anchorsMapRef.current = handle.anchors;
         setIsDebugOpen(false);
       } else {
+        // Keep xrSessionPurpose set so the active mode displays the WebXR error banner.
         setHitTestSource(null);
-        setXrSessionPurpose(null);
-        xrPurposeRef.current = null;
       }
     },
     [handlePlaceAtReticle],
@@ -811,14 +851,16 @@ export function App() {
 
       <ARSceneCanvas
         transparentBackground={isWebXRActive || isCameraFeedActive}
-        onRendererReady={(gl) => {
+        onRendererReady={(gl, scene) => {
           glRef.current = gl;
+          sceneRef.current = scene;
         }}
       >
         {mode === 'model-ar' && (
           <ModelARScene
             isWebXRActive={isWebXRActive && xrSessionPurpose === 'model-ar'}
             hitTestSource={hitTestSource}
+            anchorsMapRef={anchorsMapRef}
             latestHitPoseRef={latestHitPoseRef}
             pendingPlacementRef={pendingPlacementRef}
             models={activeModelList}
@@ -971,22 +1013,22 @@ export function App() {
             onOpenCustomAssets={() => setIsCustomDrawerOpen(true)}
           />
         )}
-      </div>
 
-      <CustomObjectDrawer
-        isOpen={isCustomDrawerOpen}
-        customModels={customModels}
-        customRegistrations={customRegistrations}
-        onClose={() => setIsCustomDrawerOpen(false)}
-        onAddCustomModel={handleAddCustomModel}
-        onRemoveCustomModel={handleRemoveCustomModel}
-        onAddCustomRegistration={(reg) =>
-          setCustomRegistrations((prev) => [reg, ...prev])
-        }
-        onRemoveCustomRegistration={(id) =>
-          setCustomRegistrations((prev) => prev.filter((r) => r.id !== id))
-        }
-      />
+        <CustomObjectDrawer
+          isOpen={isCustomDrawerOpen}
+          customModels={customModels}
+          customRegistrations={customRegistrations}
+          onClose={() => setIsCustomDrawerOpen(false)}
+          onAddCustomModel={handleAddCustomModel}
+          onRemoveCustomModel={handleRemoveCustomModel}
+          onAddCustomRegistration={(reg) =>
+            setCustomRegistrations((prev) => [reg, ...prev])
+          }
+          onRemoveCustomRegistration={(id) =>
+            setCustomRegistrations((prev) => prev.filter((r) => r.id !== id))
+          }
+        />
+      </div>
     </div>
   );
 }

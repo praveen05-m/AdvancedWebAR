@@ -55,4 +55,28 @@ describe('Browser & WebXR Capability Detection', () => {
     expect(report.hitTestStatus).toBe('unsupported');
     expect(report.anchorsStatus).toBe('unsupported');
   });
+
+  it('provides actionable ARCore and browser diagnostics on Android Chrome when immersive-ar is unsupported', async () => {
+    Object.defineProperty(window, 'isSecureContext', {
+      configurable: true,
+      value: true,
+    });
+    Object.defineProperty(navigator, 'userAgent', {
+      configurable: true,
+      value:
+        'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36',
+    });
+    Object.defineProperty(navigator, 'xr', {
+      configurable: true,
+      value: {
+        isSessionSupported: vi.fn().mockResolvedValue(false),
+      },
+    });
+
+    const report = await detectCapabilities();
+    expect(report.isAndroid).toBe(true);
+    expect(report.isAndroidChrome).toBe(true);
+    expect(report.browserLabel).toBe('Chrome (Android)');
+    expect(report.immersiveArDetail).toContain('Google Play Services for AR');
+  });
 });

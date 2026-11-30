@@ -221,4 +221,79 @@ describe('WebXR World AR Session & Persistent Anchor Lifecycle', () => {
     expect(created).toBe(mockAnchor);
     expect(handle!.anchors.has('frame-anchor-1')).toBe(true);
   });
+
+  it('calls requestSession immediately without requiredFeatures, falls back reference spaces, and clears/restores scene.background', async () => {
+    Object.defineProperty(window, 'isSecureContext', {
+      configurable: true,
+      value: true,
+    });
+
+    const listeners: Record<string, Array<() => void>> = {};
+    const mockSession = {
+      enabledFeatures: ['local-floor', 'hit-test'],
+      environmentBlendMode: 'alpha-blend',
+      requestReferenceSpace: vi.fn().mockResolvedValue({}),
+      requestHitTestSource: vi.fn().mockResolvedValue({ cancel: vi.fn() }),
+      addEventListener: vi.fn((ev: string, cb: () => void) => {
+        listeners[ev] = listeners[ev] ?? [];
+        listeners[ev].push(cb);
+      }),
+      removeEventListener: vi.fn(),
+      end: vi.fn(async () => {
+        listeners.end?.forEach((cb) => cb());
+      }),
+    };
+
+    const isSessionSupported = vi.fn().mockResolvedValue(true);
+    const requestSession = vi.fn().mockResolvedValue(mockSession);
+    Object.defineProperty(navigator, 'xr', {
+      configurable: true,
+      value: { isSessionSupported, requestSession },
+    });
+
+    const gl = createMockRenderer();
+    let setSessionAttempt = 0;
+    (gl.xr.setSession as ReturnType<typeof vi.fn>).mockImplementation(
+      async () => {
+        setSessionAttempt += 1;
+        if (setSessionAttempt === 1) {
+          throw new DOMException('local unsupported', 'NotSupportedError');
+        }
+      },
+    );
+
+    const fakeBg = { isColor: true } as unknown as THREE.Color;
+    const mockScene = { background: fakeBg } as unknown as THREE.Scene;
+    const onBlendMode = vi.fn();
+
+    const handle = await startWorldXRSession({
+      purpose: 'model-ar',
+      gl,
+      scene: mockScene,
+      overlayRoot: null,
+      onSessionStateChange: vi.fn(),
+      onHitTestStatusChange: vi.fn(),
+      onBlendModeChange: onBlendMode,
+      onSelect: vi.fn(),
+      onEnded: vi.fn(),
+    });
+
+    // Must NOT await isSessionSupported before requestSession (preserves user activation)
+    expect(isSessionSupported).not.toHaveBeenCalled();
+    expect(requestSession).toHaveBeenCalledTimes(1);
+    const sessionInitArg = requestSession.mock.calls[0][1] as XRSessionInit;
+    expect(sessionInitArg.requiredFeatures).toBeUndefined();
+    expect(sessionInitArg.optionalFeatures).toContain('hit-test');
+
+    // Fell back from 'local' to 'local-floor' and cleared scene.background
+    expect(gl.xr.setReferenceSpaceType).toHaveBeenNthCalledWith(1, 'local');
+    expect(gl.xr.setReferenceSpaceType).toHaveBeenNthCalledWith(2, 'local-floor');
+    expect(mockScene.background).toBeNull();
+    expect(onBlendMode).toHaveBeenCalledWith('alpha-blend');
+    expect(handle).not.toBeNull();
+
+    // Ending session restores scene.background
+    await handle!.end();
+    expect(mockScene.background).toBe(fakeBg);
+  });
 });

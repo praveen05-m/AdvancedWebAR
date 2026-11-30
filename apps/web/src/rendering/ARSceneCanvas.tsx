@@ -5,7 +5,7 @@ import * as THREE from 'three';
 export interface ARSceneCanvasProps {
   children: ReactNode;
   transparentBackground: boolean;
-  onRendererReady: (gl: THREE.WebGLRenderer) => void;
+  onRendererReady: (gl: THREE.WebGLRenderer, scene: THREE.Scene) => void;
 }
 
 const STAGE_BG_COLOR = new THREE.Color('#0b1020');
@@ -50,10 +50,11 @@ export function ARSceneCanvas({
           alpha: true,
           antialias: true,
           powerPreference: 'high-performance',
-        }}
-        onCreated={({ gl }) => {
+          xrCompatible: true,
+        } as unknown as Record<string, unknown>}
+        onCreated={({ gl, scene }) => {
           gl.xr.enabled = true;
-          onRendererReady(gl);
+          onRendererReady(gl, scene);
         }}
       >
         <CanvasBackgroundController
