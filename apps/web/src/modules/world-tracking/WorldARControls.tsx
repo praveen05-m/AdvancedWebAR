@@ -11,14 +11,17 @@ export interface WorldARControlsProps {
   capabilities: CapabilityReport;
   sessionState: WorldARSessionState;
   sessionMessage: string;
+  placementFeedback?: string;
   hitDetected: boolean;
   activeAssetId: ModelAssetId;
   customModels: CustomModelAsset[];
+  xrAnchors: PlacedModelInstance[];
   selectedAnchor: PlacedModelInstance | null;
   xrAnchorCount: number;
   persistentAnchorCount: number;
   fallbackCount: number;
   onSelectAsset: (assetId: ModelAssetId) => void;
+  onSelectAnchor: (id: string) => void;
   onStartWebXR: () => void;
   onExitWebXR: () => void;
   onPlaceAtReticle: () => void;
@@ -35,14 +38,17 @@ export function WorldARControls({
   capabilities,
   sessionState,
   sessionMessage,
+  placementFeedback,
   hitDetected,
   activeAssetId,
   customModels,
+  xrAnchors,
   selectedAnchor,
   xrAnchorCount,
   persistentAnchorCount,
   fallbackCount,
   onSelectAsset,
+  onSelectAnchor,
   onStartWebXR,
   onExitWebXR,
   onPlaceAtReticle,
@@ -134,6 +140,13 @@ export function WorldARControls({
                 {hitDetected ? 'Place at Reticle' : 'Scanning Surface...'}
               </button>
             )}
+            <button
+              type="button"
+              className="btn-ghost"
+              onClick={onOpenCustomAssets}
+            >
+              Upload .GLB
+            </button>
             <button type="button" className="btn-ghost" onClick={onClearAnchors}>
               Clear All
             </button>
@@ -141,6 +154,26 @@ export function WorldARControls({
               Exit WebXR AR
             </button>
           </div>
+
+          {placementFeedback && (
+            <p className="tone-ok status-msg">{placementFeedback}</p>
+          )}
+
+          {xrAnchors.length > 1 && (
+            <div className="pill-row" role="group" aria-label="Placed World Anchors">
+              {xrAnchors.map((anchor, index) => (
+                <button
+                  key={anchor.id}
+                  type="button"
+                  className={`pill-btn ${selectedAnchor?.id === anchor.id ? 'active' : ''}`}
+                  onClick={() => onSelectAnchor(anchor.id)}
+                >
+                  #{index + 1}{' '}
+                  {anchor.source === 'webxr-anchor' ? 'XRAnchor' : 'Pose'}
+                </button>
+              ))}
+            </div>
+          )}
 
           {selectedAnchor && (
             <div className="inspector-box">

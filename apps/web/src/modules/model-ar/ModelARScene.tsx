@@ -1,4 +1,9 @@
-import { useRef, useState, type MutableRefObject } from 'react';
+import {
+  useLayoutEffect,
+  useRef,
+  useState,
+  type MutableRefObject,
+} from 'react';
 import { Grid, OrbitControls } from '@react-three/drei';
 import { useFrame, useThree, type ThreeEvent } from '@react-three/fiber';
 import * as THREE from 'three';
@@ -11,8 +16,8 @@ import type {
 } from '../../shared/types';
 import {
   WorldARReticle,
-  type FramePlacementCallback,
   type HitPoseSnapshot,
+  type PendingPlacementRequest,
 } from '../world-tracking/WorldARReticle';
 
 export interface ModelARSceneProps {
@@ -20,7 +25,7 @@ export interface ModelARSceneProps {
   hitTestSource: XRHitTestSource | null;
   anchorsMapRef: MutableRefObject<Map<string, XRAnchor>>;
   latestHitPoseRef: MutableRefObject<HitPoseSnapshot | null>;
-  pendingPlacementRef: MutableRefObject<FramePlacementCallback | null>;
+  pendingPlacementRef: MutableRefObject<PendingPlacementRequest | null>;
   models: PlacedModelInstance[];
   selectedModelId: string | null;
   interactionMode: ModelInteractionMode;
@@ -51,6 +56,21 @@ function ModelXRAnchoredNode({
   const groupRef = useRef<THREE.Group>(null);
   const { gl } = useThree();
 
+  useLayoutEffect(() => {
+    const group = groupRef.current;
+    if (!group) return;
+    group.position.set(item.position[0], item.position[1], item.position[2]);
+    if (item.quaternion) {
+      group.quaternion.set(
+        item.quaternion[0],
+        item.quaternion[1],
+        item.quaternion[2],
+        item.quaternion[3],
+      );
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   useFrame((_, __, xrFrame) => {
     if (!xrFrame || !item.anchorId || !groupRef.current) {
       return;
@@ -60,25 +80,31 @@ function ModelXRAnchoredNode({
     if (!xrAnchor || !referenceSpace) {
       return;
     }
-    const pose = xrFrame.getPose(xrAnchor.anchorSpace, referenceSpace);
-    if (pose) {
-      modelAnchorMatrix.fromArray(pose.transform.matrix);
-      modelAnchorMatrix.decompose(
-        modelAnchorPos,
-        modelAnchorQuat,
-        modelAnchorScale,
-      );
-      groupRef.current.position.copy(modelAnchorPos);
-      groupRef.current.quaternion.copy(modelAnchorQuat);
+    const trackedAnchors = (
+      xrFrame as XRFrame & { trackedAnchors?: Set<XRAnchor> }
+    ).trackedAnchors;
+    if (trackedAnchors && !trackedAnchors.has(xrAnchor)) {
+      return;
+    }
+    try {
+      const pose = xrFrame.getPose(xrAnchor.anchorSpace, referenceSpace);
+      if (pose) {
+        modelAnchorMatrix.fromArray(pose.transform.matrix);
+        modelAnchorMatrix.decompose(
+          modelAnchorPos,
+          modelAnchorQuat,
+          modelAnchorScale,
+        );
+        groupRef.current.position.copy(modelAnchorPos);
+        groupRef.current.quaternion.copy(modelAnchorQuat);
+      }
+    } catch {
+      // Ignore transient anchor tracking errors.
     }
   });
 
   return (
-    <group
-      ref={groupRef}
-      position={item.position}
-      quaternion={item.quaternion}
-    >
+    <group ref={groupRef}>
       <ModelRenderer
         assetId={item.assetId}
         customModelUrl={item.customModelUrl}

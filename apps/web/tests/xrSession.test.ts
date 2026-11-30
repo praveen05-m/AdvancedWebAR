@@ -222,7 +222,7 @@ describe('WebXR World AR Session & Persistent Anchor Lifecycle', () => {
     expect(handle!.anchors.has('frame-anchor-1')).toBe(true);
   });
 
-  it('calls requestSession immediately without requiredFeatures, falls back reference spaces, and clears/restores scene.background', async () => {
+  it('calls requestSession immediately without requiredFeatures, probes reference spaces before setSession, and falls back to xrFrame.createAnchor on hitResult rejection', async () => {
     Object.defineProperty(window, 'isSecureContext', {
       configurable: true,
       value: true,
@@ -230,9 +230,14 @@ describe('WebXR World AR Session & Persistent Anchor Lifecycle', () => {
 
     const listeners: Record<string, Array<() => void>> = {};
     const mockSession = {
-      enabledFeatures: ['local-floor', 'hit-test'],
+      enabledFeatures: ['local-floor', 'hit-test', 'anchors'],
       environmentBlendMode: 'alpha-blend',
-      requestReferenceSpace: vi.fn().mockResolvedValue({}),
+      requestReferenceSpace: vi.fn(async (spaceType: string) => {
+        if (spaceType === 'local') {
+          throw new DOMException('local unsupported', 'NotSupportedError');
+        }
+        return {};
+      }),
       requestHitTestSource: vi.fn().mockResolvedValue({ cancel: vi.fn() }),
       addEventListener: vi.fn((ev: string, cb: () => void) => {
         listeners[ev] = listeners[ev] ?? [];
@@ -252,27 +257,19 @@ describe('WebXR World AR Session & Persistent Anchor Lifecycle', () => {
     });
 
     const gl = createMockRenderer();
-    let setSessionAttempt = 0;
-    (gl.xr.setSession as ReturnType<typeof vi.fn>).mockImplementation(
-      async () => {
-        setSessionAttempt += 1;
-        if (setSessionAttempt === 1) {
-          throw new DOMException('local unsupported', 'NotSupportedError');
-        }
-      },
-    );
-
     const fakeBg = { isColor: true } as unknown as THREE.Color;
     const mockScene = { background: fakeBg } as unknown as THREE.Scene;
     const onBlendMode = vi.fn();
+    const onAnchorStatus = vi.fn();
 
     const handle = await startWorldXRSession({
-      purpose: 'model-ar',
+      purpose: 'world-ar',
       gl,
       scene: mockScene,
       overlayRoot: null,
       onSessionStateChange: vi.fn(),
       onHitTestStatusChange: vi.fn(),
+      onAnchorStatusChange: onAnchorStatus,
       onBlendModeChange: onBlendMode,
       onSelect: vi.fn(),
       onEnded: vi.fn(),
@@ -285,12 +282,38 @@ describe('WebXR World AR Session & Persistent Anchor Lifecycle', () => {
     expect(sessionInitArg.requiredFeatures).toBeUndefined();
     expect(sessionInitArg.optionalFeatures).toContain('hit-test');
 
-    // Fell back from 'local' to 'local-floor' and cleared scene.background
-    expect(gl.xr.setReferenceSpaceType).toHaveBeenNthCalledWith(1, 'local');
-    expect(gl.xr.setReferenceSpaceType).toHaveBeenNthCalledWith(2, 'local-floor');
+    // Probed 'local' -> fell back to 'local-floor' BEFORE calling gl.xr.setSession ONCE
+    expect(gl.xr.setReferenceSpaceType).toHaveBeenCalledTimes(1);
+    expect(gl.xr.setReferenceSpaceType).toHaveBeenCalledWith('local-floor');
+    expect(gl.xr.setSession).toHaveBeenCalledTimes(1);
     expect(mockScene.background).toBeNull();
     expect(onBlendMode).toHaveBeenCalledWith('alpha-blend');
     expect(handle).not.toBeNull();
+
+    // When hitResult.createAnchor() rejects on a feature-point hit, fall back to xrFrame.createAnchor()
+    const fallbackAnchor = {
+      anchorSpace: {} as XRSpace,
+      delete: vi.fn(),
+    } as unknown as XRAnchor;
+    const failingHitResult = {
+      createAnchor: vi
+        .fn()
+        .mockRejectedValue(new DOMException('feature point', 'UnknownError')),
+    } as unknown as XRHitTestResult;
+    const mockFrame = {
+      createAnchor: vi.fn().mockResolvedValue(fallbackAnchor),
+    } as unknown as XRFrame;
+
+    const created = await handle!.createPersistentAnchor(
+      'world-a-2',
+      failingHitResult,
+      mockFrame,
+      {} as XRReferenceSpace,
+      {} as XRRigidTransform,
+    );
+    expect(created).toBe(fallbackAnchor);
+    expect(handle!.anchors.has('world-a-2')).toBe(true);
+    expect(onAnchorStatus).toHaveBeenLastCalledWith('confirmed');
 
     // Ending session restores scene.background
     await handle!.end();

@@ -16,12 +16,19 @@ export type FramePlacementCallback = (
   referenceSpace: XRReferenceSpace,
 ) => void;
 
+export interface PendingPlacementRequest {
+  requestedAt: number;
+  callback: FramePlacementCallback;
+}
+
 export interface WorldARReticleProps {
   hitTestSource: XRHitTestSource | null;
   latestHitPoseRef: MutableRefObject<HitPoseSnapshot | null>;
-  pendingPlacementRef?: MutableRefObject<FramePlacementCallback | null>;
+  pendingPlacementRef?: MutableRefObject<PendingPlacementRequest | null>;
   onHitDetectedChange?: (detected: boolean) => void;
 }
+
+const PENDING_PLACEMENT_TTL_MS = 280;
 
 const tempMatrix = new THREE.Matrix4();
 const tempPosition = new THREE.Vector3();
@@ -66,10 +73,33 @@ export function WorldARReticle({
       return;
     }
 
-    const hitTestResults = xrFrame.getHitTestResults(hitTestSource);
+    // Expire stale queued placement taps so phantom objects never spawn later.
+    if (
+      pendingPlacementRef?.current &&
+      Date.now() - pendingPlacementRef.current.requestedAt >
+        PENDING_PLACEMENT_TTL_MS
+    ) {
+      pendingPlacementRef.current = null;
+    }
+
+    let hitTestResults: XRHitTestResult[] = [];
+    try {
+      hitTestResults = xrFrame.getHitTestResults(hitTestSource);
+    } catch {
+      reticle.visible = false;
+      latestHitPoseRef.current = null;
+      return;
+    }
+
     if (hitTestResults.length > 0) {
       const hitResult = hitTestResults[0];
-      const hitPose = hitResult.getPose(referenceSpace);
+      let hitPose: XRPose | null | undefined = null;
+      try {
+        hitPose = hitResult.getPose(referenceSpace);
+      } catch {
+        hitPose = null;
+      }
+
       if (hitPose) {
         tempMatrix.fromArray(hitPose.transform.matrix);
         tempMatrix.decompose(tempPosition, tempQuaternion, tempScale);
@@ -94,9 +124,9 @@ export function WorldARReticle({
         // Execute queued placement synchronously inside the active XRFrame
         // so hitResult.createAnchor() / xrFrame.createAnchor() succeeds on ARCore.
         if (pendingPlacementRef?.current) {
-          const runPlacement = pendingPlacementRef.current;
+          const pending = pendingPlacementRef.current;
           pendingPlacementRef.current = null;
-          runPlacement(snapshot, xrFrame, referenceSpace);
+          pending.callback(snapshot, xrFrame, referenceSpace);
         }
 
         if (!lastDetectedRef.current) {
@@ -117,13 +147,23 @@ export function WorldARReticle({
 
   return (
     <group ref={reticleRef} visible={false}>
-      <mesh rotation={[-Math.PI / 2, 0, 0]}>
-        <ringGeometry args={[0.07, 0.1, 32]} />
-        <meshBasicMaterial color="#34d399" transparent opacity={0.95} />
+      <mesh rotation={[-Math.PI / 2, 0, 0]} renderOrder={10}>
+        <ringGeometry args={[0.07, 0.105, 32]} />
+        <meshBasicMaterial
+          color="#34d399"
+          transparent
+          opacity={0.95}
+          side={THREE.DoubleSide}
+          depthWrite={false}
+        />
       </mesh>
-      <mesh rotation={[-Math.PI / 2, 0, 0]}>
+      <mesh rotation={[-Math.PI / 2, 0, 0]} renderOrder={10}>
         <circleGeometry args={[0.018, 20]} />
-        <meshBasicMaterial color="#ffffff" />
+        <meshBasicMaterial
+          color="#ffffff"
+          side={THREE.DoubleSide}
+          depthWrite={false}
+        />
       </mesh>
     </group>
   );

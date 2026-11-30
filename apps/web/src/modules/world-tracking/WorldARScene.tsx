@@ -1,4 +1,9 @@
-import { useRef, useState, type MutableRefObject } from 'react';
+import {
+  useLayoutEffect,
+  useRef,
+  useState,
+  type MutableRefObject,
+} from 'react';
 import { Grid, OrbitControls } from '@react-three/drei';
 import { useFrame, useThree, type ThreeEvent } from '@react-three/fiber';
 import * as THREE from 'three';
@@ -7,8 +12,8 @@ import { SceneLighting } from '../../rendering/SceneLighting';
 import type { PlacedModelInstance, Vec3Tuple } from '../../shared/types';
 import {
   WorldARReticle,
-  type FramePlacementCallback,
   type HitPoseSnapshot,
+  type PendingPlacementRequest,
 } from './WorldARReticle';
 
 export interface WorldARSceneProps {
@@ -16,7 +21,7 @@ export interface WorldARSceneProps {
   hitTestSource: XRHitTestSource | null;
   anchorsMapRef: MutableRefObject<Map<string, XRAnchor>>;
   latestHitPoseRef: MutableRefObject<HitPoseSnapshot | null>;
-  pendingPlacementRef: MutableRefObject<FramePlacementCallback | null>;
+  pendingPlacementRef: MutableRefObject<PendingPlacementRequest | null>;
   xrAnchors: PlacedModelInstance[];
   selectedAnchorId: string | null;
   fallbackModels: PlacedModelInstance[];
@@ -40,6 +45,8 @@ interface AnchoredModelNodeProps {
 /**
  * Renders a WebXR-placed model and updates its group transform directly
  * from XRAnchor.anchorSpace each XRFrame when persistent anchors are active.
+ * Initial pose is applied once on mount (never via reactive JSX props) so
+ * React re-renders never overwrite ARCore's drift-corrected anchor pose.
  */
 function AnchoredModelNode({
   item,
@@ -50,6 +57,22 @@ function AnchoredModelNode({
   const groupRef = useRef<THREE.Group>(null);
   const { gl } = useThree();
 
+  useLayoutEffect(() => {
+    const group = groupRef.current;
+    if (!group) return;
+    group.position.set(item.position[0], item.position[1], item.position[2]);
+    if (item.quaternion) {
+      group.quaternion.set(
+        item.quaternion[0],
+        item.quaternion[1],
+        item.quaternion[2],
+        item.quaternion[3],
+      );
+    }
+    // Apply creation pose only once on mount; XRAnchor owns subsequent frames.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   useFrame((_, __, xrFrame) => {
     if (!xrFrame || !item.anchorId || !groupRef.current) {
       return;
@@ -59,21 +82,27 @@ function AnchoredModelNode({
     if (!xrAnchor || !referenceSpace) {
       return;
     }
-    const pose = xrFrame.getPose(xrAnchor.anchorSpace, referenceSpace);
-    if (pose) {
-      anchorMatrix.fromArray(pose.transform.matrix);
-      anchorMatrix.decompose(anchorPos, anchorQuat, anchorScale);
-      groupRef.current.position.copy(anchorPos);
-      groupRef.current.quaternion.copy(anchorQuat);
+    const trackedAnchors = (
+      xrFrame as XRFrame & { trackedAnchors?: Set<XRAnchor> }
+    ).trackedAnchors;
+    if (trackedAnchors && !trackedAnchors.has(xrAnchor)) {
+      return;
+    }
+    try {
+      const pose = xrFrame.getPose(xrAnchor.anchorSpace, referenceSpace);
+      if (pose) {
+        anchorMatrix.fromArray(pose.transform.matrix);
+        anchorMatrix.decompose(anchorPos, anchorQuat, anchorScale);
+        groupRef.current.position.copy(anchorPos);
+        groupRef.current.quaternion.copy(anchorQuat);
+      }
+    } catch {
+      // Ignore transient InvalidStateError if anchor is deleted or untracked mid-frame.
     }
   });
 
   return (
-    <group
-      ref={groupRef}
-      position={item.position}
-      quaternion={item.quaternion}
-    >
+    <group ref={groupRef}>
       <ModelRenderer
         assetId={item.assetId}
         customModelUrl={item.customModelUrl}

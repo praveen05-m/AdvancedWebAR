@@ -152,26 +152,47 @@ export async function startWorldXRSession(
   gl.setClearColor?.(0x000000, 0);
   gl.setClearAlpha(0);
 
-  // Attach XRSession to Three.js WebXRManager with reference-space fallback
-  // ('local' -> 'local-floor' -> 'viewer') so Android devices never hang on a
-  // single reference space type.
+  // Probe supported reference space BEFORE calling gl.xr.setSession(session)
+  // so Three.js WebXRManager attaches listeners and layers exactly once.
   const refSpaceOrder: XRReferenceSpaceType[] = [
     'local',
     'local-floor',
     'viewer',
   ];
+  let chosenRefSpace: XRReferenceSpaceType = 'local';
+  let foundRefSpace = false;
+
+  if (typeof session.requestReferenceSpace === 'function') {
+    for (const candidate of refSpaceOrder) {
+      try {
+        await session.requestReferenceSpace(candidate);
+        chosenRefSpace = candidate;
+        foundRefSpace = true;
+        break;
+      } catch {
+        // Try next reference space type.
+      }
+    }
+  } else {
+    foundRefSpace = true;
+  }
+
   let sessionAttached = false;
   let attachError: unknown = null;
 
-  for (const refSpaceType of refSpaceOrder) {
+  if (foundRefSpace) {
     try {
-      gl.xr.setReferenceSpaceType(refSpaceType);
+      gl.xr.setReferenceSpaceType(chosenRefSpace);
       await gl.xr.setSession(session);
       sessionAttached = true;
-      break;
     } catch (err) {
       attachError = err;
     }
+  } else {
+    attachError = new DOMException(
+      'None of local, local-floor, or viewer XRReferenceSpaces were supported by this session.',
+      'NotSupportedError',
+    );
   }
 
   if (!sessionAttached) {
@@ -205,14 +226,17 @@ export async function startWorldXRSession(
   onDomOverlayStatusChange?.(domOverlaySupported ? 'confirmed' : 'unsupported');
 
   let hitTestSource: XRHitTestSource | null = null;
+  let hitTestErrorDetail = '';
   try {
     if (typeof session.requestHitTestSource === 'function') {
       const viewerSpace = await session.requestReferenceSpace('viewer');
       hitTestSource =
         (await session.requestHitTestSource({ space: viewerSpace })) ?? null;
     }
-  } catch {
+  } catch (err) {
     hitTestSource = null;
+    hitTestErrorDetail =
+      err instanceof Error ? ` (${err.name}: ${err.message})` : '';
   }
 
   const anchorsSupported = Boolean(
@@ -227,14 +251,14 @@ export async function startWorldXRSession(
     onSessionStateChange(
       'active-hit-test',
       anchorsSupported
-        ? 'WebXR immersive-ar + hit-test + persistent anchors active.'
-        : 'WebXR immersive-ar + hit-test active (static world poses; XRAnchor unsupported).',
+        ? `WebXR immersive-ar + hit-test + persistent anchors active (${chosenRefSpace}).`
+        : `WebXR immersive-ar + hit-test active (${chosenRefSpace}; static world poses, XRAnchor unsupported).`,
     );
   } else {
     onHitTestStatusChange('unsupported');
     onSessionStateChange(
       'active-no-hit-test',
-      'WebXR immersive-ar is active, but hit-test is not supported by this session/device.',
+      `WebXR immersive-ar is active, but hit-test is not supported by this session/device${hitTestErrorDetail}.`,
     );
   }
 
@@ -265,24 +289,38 @@ export async function startWorldXRSession(
     referenceSpace?: XRReferenceSpace,
     poseTransform?: XRRigidTransform,
   ): Promise<XRAnchor | null> => {
-    try {
-      let anchor: XRAnchor | null | undefined = null;
+    let anchor: XRAnchor | null | undefined = null;
+    let sawNotSupported = false;
 
-      if (hitResult && typeof hitResult.createAnchor === 'function') {
+    // 1. Prefer plane-attached XRHitTestResult.createAnchor() when available.
+    if (hitResult && typeof hitResult.createAnchor === 'function') {
+      try {
         anchor = await hitResult.createAnchor();
-      } else if (
-        xrFrame &&
-        referenceSpace &&
-        poseTransform &&
-        typeof (
-          xrFrame as XRFrame & {
-            createAnchor?: (
-              pose: XRRigidTransform,
-              space: XRSpace,
-            ) => Promise<XRAnchor>;
-          }
-        ).createAnchor === 'function'
-      ) {
+      } catch (err) {
+        if (err instanceof DOMException && err.name === 'NotSupportedError') {
+          sawNotSupported = true;
+        }
+        anchor = null;
+      }
+    }
+
+    // 2. Fall back to free-space XRFrame.createAnchor(poseTransform, referenceSpace)
+    // when hitResult.createAnchor() is absent or rejected on a feature-point hit.
+    if (
+      !anchor &&
+      xrFrame &&
+      referenceSpace &&
+      poseTransform &&
+      typeof (
+        xrFrame as XRFrame & {
+          createAnchor?: (
+            pose: XRRigidTransform,
+            space: XRSpace,
+          ) => Promise<XRAnchor>;
+        }
+      ).createAnchor === 'function'
+    ) {
+      try {
         anchor = await (
           xrFrame as XRFrame & {
             createAnchor: (
@@ -291,24 +329,24 @@ export async function startWorldXRSession(
             ) => Promise<XRAnchor>;
           }
         ).createAnchor(poseTransform, referenceSpace);
-      } else {
-        return null;
+      } catch (err) {
+        if (err instanceof DOMException && err.name === 'NotSupportedError') {
+          sawNotSupported = true;
+        }
+        anchor = null;
       }
-
-      if (anchor) {
-        anchors.set(anchorId, anchor);
-        onAnchorStatusChange?.('confirmed');
-        return anchor;
-      }
-      return null;
-    } catch (err) {
-      // Only mark anchors unsupported if not a transient invalid-frame error.
-      const errName = err instanceof DOMException ? err.name : '';
-      if (errName !== 'InvalidStateError') {
-        onAnchorStatusChange?.('unsupported');
-      }
-      return null;
     }
+
+    if (anchor) {
+      anchors.set(anchorId, anchor);
+      onAnchorStatusChange?.('confirmed');
+      return anchor;
+    }
+
+    if (sawNotSupported && !anchorsSupported) {
+      onAnchorStatusChange?.('unsupported');
+    }
+    return null;
   };
 
   // Prevent taps on interactive HUD controls inside DOM Overlay from firing WebXR `select`

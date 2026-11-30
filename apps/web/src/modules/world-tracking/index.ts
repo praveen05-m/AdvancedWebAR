@@ -3,4 +3,5 @@ export { WorldARControls } from './WorldARControls';
 export type {
   FramePlacementCallback,
   HitPoseSnapshot,
+  PendingPlacementRequest,
 } from './WorldARReticle';

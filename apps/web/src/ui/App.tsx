@@ -26,8 +26,8 @@ import {
 import {
   WorldARControls,
   WorldARScene,
-  type FramePlacementCallback,
   type HitPoseSnapshot,
+  type PendingPlacementRequest,
 } from '../modules/world-tracking';
 import { ARSceneCanvas } from '../rendering/ARSceneCanvas';
 import type {
@@ -139,6 +139,7 @@ export function App() {
   const [hitDetected, setHitDetected] = useState(false);
   const [xrAnchors, setXrAnchors] = useState<PlacedModelInstance[]>([]);
   const [selectedAnchorId, setSelectedAnchorId] = useState<string | null>(null);
+  const [worldPlacementFeedback, setWorldPlacementFeedback] = useState('');
   const [fallbackModels, setFallbackModels] = useState<PlacedModelInstance[]>(
     [],
   );
@@ -167,7 +168,7 @@ export function App() {
   const xrHandleRef = useRef<ActiveWorldXRHandle | null>(null);
   const anchorsMapRef = useRef<Map<string, XRAnchor>>(new Map());
   const latestHitPoseRef = useRef<HitPoseSnapshot | null>(null);
-  const pendingPlacementRef = useRef<FramePlacementCallback | null>(null);
+  const pendingPlacementRef = useRef<PendingPlacementRequest | null>(null);
 
   const customModelsRef = useRef<CustomModelAsset[]>(customModels);
   const modelAssetRef = useRef<ModelAssetId>(modelAssetId);
@@ -488,7 +489,15 @@ export function App() {
         anchorId: createdAnchor ? instanceId : undefined,
         createdAt: Date.now(),
       };
-      setXrAnchors((prev) => [...prev, anchorInstance]);
+      setXrAnchors((prev) => {
+        const next = [...prev, anchorInstance];
+        setWorldPlacementFeedback(
+          createdAnchor
+            ? `Object #${next.length} anchored to surface (XRAnchor active).`
+            : `Object #${next.length} placed via hit-test pose.`,
+        );
+        return next;
+      });
       setSelectedAnchorId(anchorInstance.id);
     },
     [resolveCustomModelUrl],
@@ -498,10 +507,13 @@ export function App() {
     if (!latestHitPoseRef.current) {
       return;
     }
-    // Queue onto the next active XRFrame inside WorldARReticle so anchor creation
-    // runs while the XRHitTestResult's frame is active.
-    pendingPlacementRef.current = (livePose, xrFrame, referenceSpace) => {
-      void placeAtLiveXRFrame(livePose, xrFrame, referenceSpace);
+    // Queue onto the next active XRFrame inside WorldARReticle (with TTL expiry)
+    // so anchor creation runs while the XRHitTestResult's frame is active.
+    pendingPlacementRef.current = {
+      requestedAt: Date.now(),
+      callback: (livePose, xrFrame, referenceSpace) => {
+        void placeAtLiveXRFrame(livePose, xrFrame, referenceSpace);
+      },
     };
   }, [placeAtLiveXRFrame]);
 
@@ -564,6 +576,7 @@ export function App() {
           setHitDetected(false);
           setXrAnchors([]);
           setSelectedAnchorId(null);
+          setWorldPlacementFeedback('');
           setXrModelInstances([]);
           setSelectedModelId((prev) =>
             prev?.startsWith('xr-model-') ? null : prev,
@@ -605,14 +618,18 @@ export function App() {
   const handleDeleteSelectedAnchor = useCallback(() => {
     if (!selectedAnchorId) return;
     xrHandleRef.current?.deleteAnchor(selectedAnchorId);
-    setXrAnchors((prev) => prev.filter((item) => item.id !== selectedAnchorId));
-    setSelectedAnchorId(null);
+    setXrAnchors((prev) => {
+      const next = prev.filter((item) => item.id !== selectedAnchorId);
+      setSelectedAnchorId(next.length > 0 ? next[next.length - 1].id : null);
+      return next;
+    });
   }, [selectedAnchorId]);
 
   const handleClearAnchors = useCallback(() => {
     xrHandleRef.current?.clearAnchors();
     setXrAnchors([]);
     setSelectedAnchorId(null);
+    setWorldPlacementFeedback('');
   }, []);
 
   const handleFallbackPlaceAtPoint = useCallback(
@@ -980,15 +997,20 @@ export function App() {
             sessionState={
               xrSessionPurpose === 'world-ar' ? xrSessionState : 'idle'
             }
-            sessionMessage={xrSessionMessage}
+            sessionMessage={
+              xrSessionPurpose === 'world-ar' ? xrSessionMessage : ''
+            }
+            placementFeedback={worldPlacementFeedback}
             hitDetected={hitDetected}
             activeAssetId={worldAssetId}
             customModels={customModels}
+            xrAnchors={xrAnchors}
             selectedAnchor={selectedAnchor}
             xrAnchorCount={xrAnchors.length}
             persistentAnchorCount={persistentAnchorCount}
             fallbackCount={fallbackModels.length}
             onSelectAsset={setWorldAssetId}
+            onSelectAnchor={setSelectedAnchorId}
             onStartWebXR={() => void handleStartWebXR('world-ar')}
             onExitWebXR={() => void handleExitWebXR()}
             onPlaceAtReticle={handlePlaceAtReticle}
